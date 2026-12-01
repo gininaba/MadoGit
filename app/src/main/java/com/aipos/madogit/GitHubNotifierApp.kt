@@ -10,10 +10,12 @@ import com.aipos.madogit.data.repository.GitHubRepository
 import com.aipos.madogit.data.repository.PreferencesRepository
 import com.aipos.madogit.notifications.NotificationHelper
 import com.aipos.madogit.notifications.SystemNotificationDispatcher
+import com.aipos.madogit.widget.MadoGitWidgetProvider
 import com.aipos.madogit.worker.WorkManagerScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -58,6 +60,25 @@ class GitHubNotifierApp : Application(), Configuration.Provider {
         NotificationHelper.createNotificationChannels(this)
 
         observeSessionForBackgroundSync()
+        observeNotificationsForWidget()
+    }
+
+    private fun observeNotificationsForWidget() {
+        applicationScope.launch {
+            try {
+                combine(
+                    repository.unreadCount,
+                    tokenManager.authState,
+                    preferencesRepository.lastSyncTimestamp
+                ) { unread, auth, lastSync ->
+                    Triple(unread, (auth as? AuthState.Authenticated)?.username, lastSync)
+                }.distinctUntilChanged().collect {
+                    MadoGitWidgetProvider.updateAllWidgets(this@GitHubNotifierApp)
+                }
+            } catch (e: Exception) {
+                Log.w("GitHubNotifierApp", "Widget updates skipped: ${e.message}")
+            }
+        }
     }
 
     /**

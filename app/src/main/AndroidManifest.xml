@@ -17,7 +17,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
+        android:theme="@style/Theme.MadoGit">
 
         <!-- Disable default WorkManagerInitializer since GitHubNotifierApp implements Configuration.Provider -->
         <provider
@@ -35,7 +35,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.MadoGit">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -53,6 +53,19 @@
                     android:path="/callback" />
             </intent-filter>
         </activity>
+
+        <!-- MadoGit Home Screen Quick Glance Widget -->
+        <receiver
+            android:name=".widget.MadoGitWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/madogit_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

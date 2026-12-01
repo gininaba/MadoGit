@@ -7,6 +7,7 @@ import com.aipos.madogit.data.api.GitHubApiService
 import com.aipos.madogit.data.api.models.GitHubNotificationDto
 import com.aipos.madogit.data.api.models.GitHubRepoDto
 import com.aipos.madogit.data.api.models.GitHubUserDto
+import com.aipos.madogit.data.api.models.GraphQLQueryDto
 import com.aipos.madogit.data.auth.AuthState
 import com.aipos.madogit.data.auth.TokenManager
 import com.aipos.madogit.data.database.AppDatabase
@@ -14,6 +15,10 @@ import com.aipos.madogit.data.database.entities.GitHubNotificationEntity
 import com.aipos.madogit.data.database.entities.MonitoredRepoEntity
 import com.aipos.madogit.data.database.entities.ProcessedEventEntity
 import com.aipos.madogit.data.database.entities.SyncLogEntity
+import com.aipos.madogit.data.database.entities.WORKFLOW_FAILED_STATES
+import com.aipos.madogit.data.database.entities.isAssignedIssue
+import com.aipos.madogit.data.database.entities.isFailedWorkflow
+import com.aipos.madogit.data.database.entities.isPendingReview
 import com.aipos.madogit.notifications.NotificationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,8 +72,8 @@ class GitHubRepository(
     // The auth interceptor reads the token from TokenManager on every request, so a single
     // client instance stays valid across sign-in / sign-out and never needs to be rebuilt.
     private val apiService: GitHubApiService = apiServiceOverride
-        ?: ApiClient.createRetrofit(tokenManager) { remaining, limit ->
-            preferencesRepository.updateRateLimit(remaining, limit)
+        ?: ApiClient.createRetrofit(tokenManager) { remaining, limit, reset ->
+            preferencesRepository.updateRateLimit(remaining, limit, reset)
         }
 
     /** Guarantees a single in-flight sync sweep (periodic worker, manual refresh, app start). */
@@ -82,6 +87,15 @@ class GitHubRepository(
 
     private val _isOffline = MutableStateFlow(false)
     val isOffline: StateFlow<Boolean> = _isOffline.asStateFlow()
+
+    @Volatile
+    private var pendingScopeWarning: String? = null
+
+    fun consumeScopeWarning(): String? {
+        val warning = pendingScopeWarning
+        pendingScopeWarning = null
+        return warning
+    }
 
     val allRepos: Flow<List<MonitoredRepoEntity>> = repoDao.getAllReposFlow()
     val monitoredRepos: Flow<List<MonitoredRepoEntity>> = repoDao.getMonitoredReposFlow()
@@ -105,9 +119,14 @@ class GitHubRepository(
     suspend fun connectWithToken(token: String): Result<GitHubUserDto> = withContext(Dispatchers.IO) {
         tokenManager.setAuthLoading()
         try {
-            // Verify token directly with GitHub API before persisting
+            // Verify token directly with GitHub API before persisting and inspect granted scopes
             val verifyService = ApiClient.createRetrofitWithToken(token)
-            val user = verifyService.getCurrentUser()
+            val response = verifyService.getCurrentUserResponse()
+            if (!response.isSuccessful) {
+                throw HttpException(response)
+            }
+            val user = response.body() ?: throw IOException("Empty profile response from GitHub")
+            pendingScopeWarning = evaluateScopeWarning(response.headers()["X-OAuth-Scopes"])
 
             // Never show one account's cached (possibly private) data to another account.
             val previousAccount = preferencesRepository.cachedAccountLogin
@@ -182,6 +201,7 @@ class GitHubRepository(
 
     private fun wipeLocalAccountData() {
         database.clearAllTables()
+        ApiClient.evictCache()
         notificationDispatcher.cancelAll()
         preferencesRepository.resetSyncState()
         _syncStatus.value = SyncStatus.Idle
@@ -244,13 +264,42 @@ class GitHubRepository(
     }
 
     suspend fun deleteNotification(id: String) = withContext(Dispatchers.IO) {
+        val existing = notificationDao.getNotificationById(id)
+        if (existing != null) {
+            processedEventDao.upsertProcessedEvent(
+                ProcessedEventEntity(
+                    eventId = id,
+                    eventType = existing.eventType,
+                    repoFullName = existing.repoFullName,
+                    processedAt = maxOf(existing.timestamp, System.currentTimeMillis())
+                )
+            )
+        }
         notificationDao.deleteNotification(id)
         notificationDispatcher.cancel(id)
+    }
+
+    suspend fun restoreNotification(notification: GitHubNotificationEntity) = withContext(Dispatchers.IO) {
+        notificationDao.insert(notification)
     }
 
     suspend fun clearAllNotifications() = withContext(Dispatchers.IO) {
         notificationDao.clearAllNotifications()
         notificationDispatcher.cancelAll()
+    }
+
+    /**
+     * Executes an arbitrary GraphQL query against GitHub's GraphQL API (https://api.github.com/graphql).
+     * Returns the raw JSON response body string, or null if the request encounters an error.
+     */
+    suspend fun executeGraphQL(query: String, variables: Map<String, String> = emptyMap()): String? = withContext(Dispatchers.IO) {
+        try {
+            apiService.executeGraphQL(GraphQLQueryDto(query, variables)).use { it.string() }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "GraphQL request failed: ${e.message}", e)
+            null
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -286,8 +335,10 @@ class GitHubRepository(
             val existing = repoDao.getAllReposSync().associateBy { it.id }
             val isFirstImport = existing.isEmpty()
 
-            val repoEntities = remoteRepos.map { dto ->
+            val repoEntities = remoteRepos.mapIndexed { index, dto ->
                 val previous = existing[dto.id]
+                // First import only: auto-monitor a starter set for a great onboarding experience.
+                val shouldMonitor = previous?.isMonitored ?: (monitorAll || (isFirstImport && index < STARTER_REPO_COUNT))
                 MonitoredRepoEntity(
                     id = dto.id,
                     fullName = dto.fullName,
@@ -299,7 +350,7 @@ class GitHubRepository(
                     forksCount = dto.forksCount,
                     defaultBranch = dto.defaultBranch,
                     htmlUrl = dto.htmlUrl,
-                    isMonitored = previous?.isMonitored ?: monitorAll,
+                    isMonitored = shouldMonitor,
                     lastSyncedAt = previous?.lastSyncedAt ?: 0L,
                     language = dto.language
                 )
@@ -310,14 +361,8 @@ class GitHubRepository(
             val staleIds = if (isComplete) existing.keys.filterNot { it in remoteIds } else emptyList()
 
             database.withTransaction {
-                repoDao.insertIgnore(repoEntities)
-                repoDao.updateRepos(repoEntities)
+                repoDao.upsertRepos(repoEntities)
                 staleIds.chunked(SQL_IN_CHUNK).forEach { repoDao.deleteByIds(it) }
-
-                // First import only: auto-monitor a starter set for a great onboarding experience.
-                if (isFirstImport && !monitorAll) {
-                    repoEntities.take(STARTER_REPO_COUNT).forEach { repoDao.setMonitored(it.id, true) }
-                }
             }
             preferencesRepository.updateLastRepoRefresh()
 
@@ -381,7 +426,7 @@ class GitHubRepository(
             try {
                 val rateLimit = apiService.getRateLimit()
                 remainingQuota = rateLimit.resources.core.remaining
-                preferencesRepository.updateRateLimit(remainingQuota, rateLimit.resources.core.limit)
+                preferencesRepository.updateRateLimit(remainingQuota, rateLimit.resources.core.limit, rateLimit.resources.core.reset)
                 _isOffline.value = false
             } catch (e: Exception) {
                 if (e is CancellationException || e.isUnauthorized()) throw e
@@ -477,6 +522,7 @@ class GitHubRepository(
             )
         )
         syncLogDao.pruneLogs(SYNC_LOG_RETENTION)
+        processedEventDao.pruneProcessedEvents(PROCESSED_EVENTS_RETENTION)
     }
 
     /**
@@ -532,6 +578,14 @@ class GitHubRepository(
                     item.unread && updatedAt > existing.timestamp -> {
                         val refreshed = mapThread(item).copy(isRead = false)
                         notificationDao.insert(refreshed)
+                        processedEventDao.upsertProcessedEvent(
+                            ProcessedEventEntity(
+                                eventId = notifId,
+                                eventType = item.subject.type,
+                                repoFullName = item.repository.fullName,
+                                processedAt = maxOf(updatedAt, System.currentTimeMillis())
+                            )
+                        )
                         if (!isBaseline) {
                             announced++
                             notificationDispatcher.post(refreshed, prefs)
@@ -547,10 +601,18 @@ class GitHubRepository(
                 continue
             }
 
-            // Threads the user deleted locally stay deleted.
-            if (processedEventDao.isEventProcessed(notifId)) continue
-            processedEventDao.insertProcessedEvent(
-                ProcessedEventEntity(eventId = notifId, eventType = item.subject.type, repoFullName = item.repository.fullName)
+            // Threads the user deleted locally stay deleted unless genuinely newer unread activity arrives.
+            val priorProcessed = processedEventDao.getProcessedEvent(notifId)
+            if (priorProcessed != null && (!item.unread || updatedAt <= priorProcessed.processedAt)) {
+                continue
+            }
+            processedEventDao.upsertProcessedEvent(
+                ProcessedEventEntity(
+                    eventId = notifId,
+                    eventType = item.subject.type,
+                    repoFullName = item.repository.fullName,
+                    processedAt = maxOf(updatedAt, System.currentTimeMillis())
+                )
             )
 
             val entity = mapThread(item)
@@ -584,6 +646,8 @@ class GitHubRepository(
             reason == "assign" -> "ASSIGNED"
             else -> "UNREAD"
         }
+        val repoBaseUrl = item.repository.htmlUrl ?: "https://github.com/${item.repository.fullName}"
+        val fallbackUrl = if (category == "WORKFLOW") "$repoBaseUrl/actions" else repoBaseUrl
         return GitHubNotificationEntity(
             id = THREAD_ID_PREFIX + item.id,
             eventType = normalizedEventType,
@@ -593,9 +657,7 @@ class GitHubRepository(
             body = "Reason: ${item.reason.replace('_', ' ')} (${item.subject.type})",
             author = item.repository.owner.login,
             avatarUrl = item.repository.owner.avatarUrl,
-            targetUrl = convertApiUrlToHtmlUrl(item.subject.url)
-                ?: item.repository.htmlUrl
-                ?: "https://github.com/${item.repository.fullName}",
+            targetUrl = convertApiUrlToHtmlUrl(item.subject.url) ?: fallbackUrl,
             timestamp = parseIsoDate(item.updatedAt),
             isRead = !item.unread,
             isNotified = true,
@@ -632,19 +694,37 @@ class GitHubRepository(
         if (fullSweep && prefs.actionMaster) guarded("Workflow runs") {
             for (run in apiService.getWorkflowRuns(owner, repoName, perPage = 5).workflowRuns) {
                 val conclusion = run.conclusion?.uppercase() ?: run.status?.uppercase() ?: "PENDING"
-                val isFailed = conclusion in FAILED_CONCLUSIONS
+                val isFailed = conclusion in WORKFLOW_FAILED_STATES
                 val isSuccess = conclusion == "SUCCESS"
                 val isCancelled = conclusion == "CANCELLED"
+                val runId = "gh_run_${run.id}"
 
+                val existing = notificationDao.getNotificationById(runId)
                 // Only process if preferences allow it (actionSucceeded / actionCancelled are off by default)
                 val shouldProcess = (isFailed && prefs.actionFailed) ||
                     (isSuccess && prefs.actionSucceeded) ||
                     (isCancelled && prefs.actionCancelled)
-                if (!shouldProcess) continue
+
+                if (!shouldProcess) {
+                    // Reconcile re-run workflows: if a previously failed run now passed or was cancelled, clear it.
+                    if (existing != null && existing.isFailedWorkflow() && (isSuccess || isCancelled)) {
+                        notificationDao.insert(
+                            existing.copy(
+                                eventType = if (isCancelled) "WORKFLOW_CANCELLED" else "WORKFLOW_SUCCESS",
+                                title = "${run.name ?: "Build"} #${run.runNumber}: $conclusion",
+                                timestamp = parseIsoDate(run.updatedAt),
+                                isRead = true,
+                                actionState = conclusion
+                            )
+                        )
+                        notificationDispatcher.cancel(runId)
+                    }
+                    continue
+                }
 
                 val title = "${run.name ?: "Build"} #${run.runNumber}: $conclusion"
                 val entity = GitHubNotificationEntity(
-                    id = "gh_run_${run.id}",
+                    id = runId,
                     eventType = when {
                         isFailed -> "WORKFLOW_FAILED"
                         isCancelled -> "WORKFLOW_CANCELLED"
@@ -661,14 +741,25 @@ class GitHubRepository(
                     isNotified = true,
                     actionState = conclusion
                 )
-                if (storeRepoEvent(entity, "WORKFLOW_RUN", title, markRead, announce, prefs)) announced++
+                if (existing != null) {
+                    if (existing.actionState != entity.actionState) {
+                        val updated = entity.copy(isRead = markRead)
+                        notificationDao.insert(updated)
+                        if (!updated.isRead && announce) {
+                            notificationDispatcher.post(updated, prefs)
+                            announced++
+                        }
+                    }
+                } else if (storeRepoEvent(entity, "WORKFLOW_RUN", title, markRead, announce, prefs)) {
+                    announced++
+                }
             }
         }
 
         val currentUsername = (tokenManager.authState.value as? AuthState.Authenticated)?.username
 
         // Fetch recently updated pull requests of any state (kept even in conservative mode:
-        // review requests are high-value). Including closed PRs lets merges/closures be announced.
+        // review requests are high-value). Tracks OPEN <-> REVIEW_REQUESTED -> MERGED/CLOSED transitions.
         if (prefs.prMaster) guarded("Pull requests") {
             for (pr in apiService.getPullRequests(owner, repoName, state = "all", perPage = 5)) {
                 val isReviewRequested = !currentUsername.isNullOrBlank() &&
@@ -698,30 +789,45 @@ class GitHubRepository(
                     isNotified = true,
                     actionState = terminalState ?: if (isReviewRequested) "REVIEW_REQUESTED" else "OPEN"
                 )
-                val announcedNow = if (terminalState != null) {
-                    storePullRequestTransition(entity, title, markRead, announce, prefs)
-                } else {
-                    storeRepoEvent(entity, "PULL_REQUEST", title, markRead, announce, prefs)
-                }
-                if (announcedNow) announced++
+                if (storePullRequestState(entity, title, markRead, announce, prefs)) announced++
             }
         }
 
-        // Fetch issues
+        // Fetch issues (all states sorted by updated so newly assigned issues resurface and closed ones clear)
         if (fullSweep && prefs.issueMaster) guarded("Issues") {
-            for (issue in apiService.getIssues(owner, repoName, state = "open", perPage = 5)) {
+            for (issue in apiService.getIssues(owner, repoName, state = "all", perPage = 10)) {
                 if (issue.pullRequest != null) continue
-                val isAssigned = !currentUsername.isNullOrBlank() &&
+                val isClosed = issue.state.equals("closed", ignoreCase = true)
+                val isAssigned = !isClosed && !currentUsername.isNullOrBlank() &&
                     issue.assignees?.any { it.login.equals(currentUsername, ignoreCase = true) } == true
+                val issueId = "gh_issue_${issue.id}"
+                val existing = notificationDao.getNotificationById(issueId)
+
+                if (isClosed) {
+                    if (existing != null && existing.actionState != "CLOSED") {
+                        notificationDao.insert(
+                            existing.copy(
+                                eventType = "ISSUE_CLOSED",
+                                body = "Closed • opened by @${issue.user.login}",
+                                timestamp = parseIsoDate(issue.updatedAt),
+                                isRead = true,
+                                actionState = "CLOSED"
+                            )
+                        )
+                        notificationDispatcher.cancel(issueId)
+                    }
+                    continue
+                }
+
                 val title = "Issue #${issue.number}: ${issue.title}"
                 val entity = GitHubNotificationEntity(
-                    id = "gh_issue_${issue.id}",
+                    id = issueId,
                     eventType = if (isAssigned) "ASSIGNED" else "ISSUE_OPENED",
                     category = "ISSUE",
                     repoFullName = repo.fullName,
                     title = title,
                     body = if (isAssigned) "Assigned to you by @${issue.user.login}"
-                           else "Opened by @${issue.user.login} in ${repo.name}",
+                    else "Opened by @${issue.user.login} in ${repo.name}",
                     author = issue.user.login,
                     avatarUrl = issue.user.avatarUrl,
                     targetUrl = issue.htmlUrl,
@@ -729,7 +835,19 @@ class GitHubRepository(
                     isNotified = true,
                     actionState = if (isAssigned) "ASSIGNED" else "OPEN"
                 )
-                if (storeRepoEvent(entity, "ISSUE", title, markRead, announce, prefs)) announced++
+                if (existing != null) {
+                    if (existing.actionState != entity.actionState) {
+                        val resurface = entity.actionState == "ASSIGNED"
+                        val updated = entity.copy(isRead = if (resurface) markRead else existing.isRead)
+                        notificationDao.insert(updated)
+                        if (resurface && !updated.isRead && announce) {
+                            notificationDispatcher.post(updated, prefs)
+                            announced++
+                        }
+                    }
+                } else if (storeRepoEvent(entity, "ISSUE", title, markRead, announce, prefs)) {
+                    announced++
+                }
             }
         }
 
@@ -754,7 +872,189 @@ class GitHubRepository(
             }
         }
 
+        // Fetch repository activity events (commits pushed, commit comments, PR reviews, issue comments)
+        val wantsRepoEvents = (prefs.activityMaster && (prefs.activityCommits || prefs.activityComments)) ||
+            (prefs.prMaster && (prefs.prApproved || prefs.prChangesRequested)) ||
+            (prefs.issueMaster && prefs.issueCommented)
+        if (fullSweep && wantsRepoEvents) guarded("Repository events") {
+            announced += syncRepoActivityEvents(
+                repo = repo,
+                owner = owner,
+                repoName = repoName,
+                currentUsername = currentUsername,
+                prefs = prefs,
+                markRead = markRead,
+                announce = announce
+            )
+        }
+
         return announced
+    }
+
+    private suspend fun syncRepoActivityEvents(
+        repo: MonitoredRepoEntity,
+        owner: String,
+        repoName: String,
+        currentUsername: String?,
+        prefs: NotificationPreferences,
+        markRead: Boolean,
+        announce: Boolean
+    ): Int {
+        var announced = 0
+        for (event in apiService.getRepoEvents(owner, repoName, perPage = 15)) {
+            if (!currentUsername.isNullOrBlank() && event.actor.login.equals(currentUsername, ignoreCase = true)) {
+                continue
+            }
+            val payload = event.payload ?: continue
+            val eventId = "gh_evt_${event.id}"
+            val timestamp = parseIsoDate(event.createdAt)
+
+            val entity: GitHubNotificationEntity? = when (event.type) {
+                "PushEvent" -> {
+                    if (!prefs.activityMaster || !prefs.activityCommits) null
+                    else {
+                        val branch = payload.ref?.removePrefix("refs/heads/")?.ifBlank { null } ?: repo.defaultBranch
+                        val commits = payload.commits.orEmpty()
+                        val count = (payload.size ?: commits.size).coerceAtLeast(1)
+                        val headline = commits.lastOrNull()?.message?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+                        val headSha = payload.head?.ifBlank { null } ?: commits.lastOrNull()?.sha?.ifBlank { null }
+                        val targetUrl = if (headSha != null) {
+                            "https://github.com/${repo.fullName}/commit/$headSha"
+                        } else {
+                            "https://github.com/${repo.fullName}/commits/$branch"
+                        }
+                        GitHubNotificationEntity(
+                            id = eventId,
+                            eventType = "COMMIT",
+                            category = "ACTIVITY",
+                            repoFullName = repo.fullName,
+                            title = if (headline.isNotBlank()) "[$branch] $headline"
+                            else "$count commit${if (count > 1) "s" else ""} pushed to $branch",
+                            body = "Pushed by @${event.actor.login} • $count commit${if (count > 1) "s" else ""} on $branch",
+                            author = event.actor.login,
+                            avatarUrl = event.actor.avatarUrl,
+                            targetUrl = targetUrl,
+                            timestamp = timestamp,
+                            isNotified = true,
+                            actionState = "PUSHED"
+                        )
+                    }
+                }
+                "CommitCommentEvent" -> {
+                    if (!prefs.activityMaster || !prefs.activityComments) null
+                    else {
+                        val comment = payload.comment
+                        val shortSha = comment?.commitId?.take(7)
+                        GitHubNotificationEntity(
+                            id = eventId,
+                            eventType = "COMMENT",
+                            category = "ACTIVITY",
+                            repoFullName = repo.fullName,
+                            title = if (!shortSha.isNullOrBlank()) "Commit comment on $shortSha" else "New commit comment",
+                            body = comment?.body?.trim()?.take(180)?.ifBlank { null } ?: "Commented by @${event.actor.login}",
+                            author = event.actor.login,
+                            avatarUrl = event.actor.avatarUrl,
+                            targetUrl = comment?.htmlUrl ?: "https://github.com/${repo.fullName}/commits",
+                            timestamp = timestamp,
+                            isNotified = true,
+                            actionState = "COMMENTED"
+                        )
+                    }
+                }
+                "PullRequestReviewEvent" -> {
+                    val review = payload.review
+                    val pr = payload.pullRequest
+                    val state = review?.state?.lowercase()
+                    val prNumber = pr?.number?.let { "#$it" } ?: ""
+                    val prTitle = pr?.title?.ifBlank { null } ?: "Pull Request $prNumber"
+                    when {
+                        state == "approved" && prefs.prMaster && prefs.prApproved -> GitHubNotificationEntity(
+                            id = eventId,
+                            eventType = "APPROVED",
+                            category = "PR",
+                            repoFullName = repo.fullName,
+                            title = "PR $prNumber approved: $prTitle".trim(),
+                            body = review.body?.trim()?.take(180)?.ifBlank { null }
+                                ?: "Approved by @${event.actor.login}",
+                            author = event.actor.login,
+                            avatarUrl = event.actor.avatarUrl,
+                            targetUrl = review.htmlUrl ?: pr?.htmlUrl ?: "https://github.com/${repo.fullName}/pulls",
+                            timestamp = timestamp,
+                            isNotified = true,
+                            actionState = "APPROVED"
+                        )
+                        state == "changes_requested" && prefs.prMaster && prefs.prChangesRequested -> GitHubNotificationEntity(
+                            id = eventId,
+                            eventType = "CHANGES_REQUESTED",
+                            category = "PR",
+                            repoFullName = repo.fullName,
+                            title = "PR $prNumber changes requested: $prTitle".trim(),
+                            body = review.body?.trim()?.take(180)?.ifBlank { null }
+                                ?: "Changes requested by @${event.actor.login}",
+                            author = event.actor.login,
+                            avatarUrl = event.actor.avatarUrl,
+                            targetUrl = review.htmlUrl ?: pr?.htmlUrl ?: "https://github.com/${repo.fullName}/pulls",
+                            timestamp = timestamp,
+                            isNotified = true,
+                            actionState = "CHANGES_REQUESTED"
+                        )
+                        else -> null
+                    }
+                }
+                "IssueCommentEvent" -> {
+                    val issue = payload.issue
+                    val isCreated = payload.action == null || payload.action.equals("created", ignoreCase = true)
+                    if (!isCreated || issue == null || !prefs.issueMaster || !prefs.issueCommented) null
+                    else {
+                        val isPr = issue.pullRequest != null
+                        val kindLabel = if (isPr) "PR" else "Issue"
+                        val num = issue.number?.let { "#$it" } ?: ""
+                        GitHubNotificationEntity(
+                            id = eventId,
+                            eventType = "COMMENT",
+                            category = if (isPr) "PR" else "ISSUE",
+                            repoFullName = repo.fullName,
+                            title = "Comment on $kindLabel $num: ${issue.title.orEmpty()}".trim(),
+                            body = payload.comment?.body?.trim()?.take(180)?.ifBlank { null }
+                                ?: "Commented by @${event.actor.login}",
+                            author = event.actor.login,
+                            avatarUrl = event.actor.avatarUrl,
+                            targetUrl = payload.comment?.htmlUrl ?: issue.htmlUrl ?: "https://github.com/${repo.fullName}",
+                            timestamp = timestamp,
+                            isNotified = true,
+                            actionState = "COMMENTED"
+                        )
+                    }
+                }
+                else -> null
+            }
+
+            if (entity != null && storeDiscreteEvent(entity, event.type, markRead, announce, prefs)) {
+                announced++
+            }
+        }
+        return announced
+    }
+
+    /** Stores a discrete event (unique GitHub event id) without colliding with parent PR/issue URLs. */
+    private suspend fun storeDiscreteEvent(
+        entity: GitHubNotificationEntity,
+        processedType: String,
+        markRead: Boolean,
+        announce: Boolean,
+        prefs: NotificationPreferences
+    ): Boolean {
+        if (notificationDao.getNotificationById(entity.id) != null || processedEventDao.isEventProcessed(entity.id)) {
+            return false
+        }
+        processedEventDao.insertProcessedEvent(
+            ProcessedEventEntity(eventId = entity.id, eventType = processedType, repoFullName = entity.repoFullName)
+        )
+        val stored = entity.copy(isRead = markRead)
+        notificationDao.insert(stored)
+        if (stored.isRead || !announce) return false
+        notificationDispatcher.post(stored, prefs)
+        return true
     }
 
     /**
@@ -787,12 +1087,11 @@ class GitHubRepository(
     }
 
     /**
-     * Records a merged/closed pull request. A PR already stored in another state is updated in place
-     * and resurfaced as unread; unseen PRs go through [storeRepoEvent] (so user-deleted items stay deleted).
-     *
-     * @return true when the transition was announced to the user.
+     * Records pull request creation and state transitions (OPEN <-> REVIEW_REQUESTED -> MERGED/CLOSED).
+     * Resurfaces as unread when a review is newly requested or the PR is merged/closed; clears stale
+     * REVIEW_REQUESTED state silently when the user's review is no longer pending.
      */
-    private suspend fun storePullRequestTransition(
+    private suspend fun storePullRequestState(
         entity: GitHubNotificationEntity,
         dedupeTitle: String,
         markRead: Boolean,
@@ -802,6 +1101,12 @@ class GitHubRepository(
         val existing = notificationDao.getNotificationById(entity.id)
             ?: return storeRepoEvent(entity, "PULL_REQUEST", dedupeTitle, markRead, announce, prefs)
         if (existing.actionState == entity.actionState) return false
+
+        // Clearing REVIEW_REQUESTED back to OPEN should update Assistant without re-announcing PR_OPENED.
+        if (existing.actionState == "REVIEW_REQUESTED" && entity.actionState == "OPEN") {
+            notificationDao.insert(entity.copy(isRead = existing.isRead))
+            return false
+        }
 
         val updated = entity.copy(isRead = markRead)
         notificationDao.insert(updated)
@@ -814,49 +1119,45 @@ class GitHubRepository(
     // Assistant / maintenance
     // ---------------------------------------------------------------------------------------------
 
-    suspend fun getAssistantSummary(): AssistantSummary = withContext(Dispatchers.IO) {
-        val unread = notificationDao.getUnreadNotifications()
-
+    fun computeAssistantSummary(notifications: List<GitHubNotificationEntity>): AssistantSummary {
+        var unreadCount = 0
         var pendingReviews = 0
         var assignedIssues = 0
         var failedWorkflows = 0
         val actionableItems = mutableListOf<GitHubNotificationEntity>()
 
-        for (item in unread) {
+        for (item in notifications) {
+            if (item.isRead) continue
+            unreadCount++
             when {
-                item.category == "WORKFLOW" && isFailedWorkflow(item) -> {
+                item.isFailedWorkflow() -> {
                     failedWorkflows++
                     actionableItems.add(item)
                 }
-                item.category == "PR" && (item.actionState == "REVIEW_REQUESTED" || item.eventType.contains("REVIEW")) -> {
+                item.isPendingReview() -> {
                     pendingReviews++
                     actionableItems.add(item)
                 }
-                item.category == "ISSUE" && (item.eventType == "ASSIGNED" || item.actionState == "ASSIGNED") -> {
+                item.isAssignedIssue() -> {
                     assignedIssues++
                     actionableItems.add(item)
-                }
-                else -> {
-                    // Other unread notifications
                 }
             }
         }
 
-        AssistantSummary(
+        return AssistantSummary(
             pendingReviewRequests = pendingReviews,
             assignedIssues = assignedIssues,
             failedWorkflows = failedWorkflows,
-            unreadNotifications = unread.size,
+            unreadNotifications = unreadCount,
             totalActionableItems = pendingReviews + assignedIssues + failedWorkflows,
-            topActionableItems = actionableItems
+            topActionableItems = actionableItems.sortedByDescending { it.timestamp }
         )
     }
 
-    private fun isFailedWorkflow(item: GitHubNotificationEntity): Boolean =
-        item.eventType == "WORKFLOW_FAILED" ||
-            item.actionState?.uppercase()?.let { it in FAILED_CONCLUSIONS } == true ||
-            // GitHub CheckSuite threads: "CI workflow run failed for main branch"
-            (item.id.startsWith(THREAD_ID_PREFIX) && item.title.contains("failed", ignoreCase = true))
+    suspend fun getAssistantSummary(): AssistantSummary = withContext(Dispatchers.IO) {
+        computeAssistantSummary(notificationDao.getUnreadNotifications())
+    }
 
     /**
      * Clears cached notifications and sync history. The next sweep is treated as a fresh baseline,
@@ -866,6 +1167,7 @@ class GitHubRepository(
         notificationDao.clearAllNotifications()
         processedEventDao.clearProcessedEvents()
         syncLogDao.clearLogs()
+        ApiClient.evictCache()
         notificationDispatcher.cancelAll()
     }
 
@@ -894,13 +1196,31 @@ class GitHubRepository(
     // Helpers
     // ---------------------------------------------------------------------------------------------
 
+    internal fun evaluateScopeWarning(oauthScopesHeader: String?): String? {
+        if (oauthScopesHeader == null) return null // Fine-grained PATs omit X-OAuth-Scopes
+        val scopes = oauthScopesHeader.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val missing = mutableListOf<String>()
+        if ("notifications" !in scopes) missing += "notifications"
+        if ("repo" !in scopes && "public_repo" !in scopes) missing += "repo"
+        return if (missing.isNotEmpty()) {
+            "Token is missing recommended scope(s): ${missing.joinToString(", ")}. Some alerts may be unavailable."
+        } else {
+            null
+        }
+    }
+
     /**
      * Maps a REST subject URL (`https://api.github.com/repos/{o}/{r}/{kind}/{id}`) to the matching
      * web page. Returns null for kinds without a stable web equivalent so callers fall back to the
      * repository page instead of producing a 404 link.
      */
     private fun convertApiUrlToHtmlUrl(apiUrl: String?): String? {
-        val match = apiUrl?.let { API_SUBJECT_URL_REGEX.find(it) } ?: return null
+        if (apiUrl.isNullOrBlank()) return null
+        API_ACTIONS_RUN_URL_REGEX.find(apiUrl)?.let { runMatch ->
+            val (owner, repo, runId) = runMatch.destructured
+            return "https://github.com/$owner/$repo/actions/runs/$runId"
+        }
+        val match = API_SUBJECT_URL_REGEX.find(apiUrl) ?: return null
         val (owner, repo, kind, id) = match.destructured
         val base = "https://github.com/$owner/$repo"
         return when (kind) {
@@ -926,10 +1246,10 @@ class GitHubRepository(
                 return java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
             } catch (_: Exception) {}
         }
-        val formatters = FALLBACK_ISO_FORMATTERS.get() ?: emptyArray()
-        for (format in formatters) {
+        val utc = TimeZone.getTimeZone("UTC")
+        for (pattern in FALLBACK_ISO_PATTERNS) {
             try {
-                val parsed = format.parse(iso)
+                val parsed = SimpleDateFormat(pattern, Locale.US).apply { timeZone = utc }.parse(iso)
                 if (parsed != null) return parsed.time
             } catch (_: Exception) {}
         }
@@ -941,14 +1261,12 @@ class GitHubRepository(
         private const val THREAD_ID_PREFIX = "gh_thread_"
         private const val SESSION_EXPIRED_MESSAGE = "Session expired or token revoked. Please sign in again."
 
-        private val FALLBACK_ISO_FORMATTERS = ThreadLocal.withInitial {
-            arrayOf(
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") },
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") },
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") },
-                SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
-            )
-        }
+        private val FALLBACK_ISO_PATTERNS = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
+        )
 
         /** Below this many remaining core requests only `/notifications` is polled. */
         const val RATE_CRITICAL_THRESHOLD = 100
@@ -961,10 +1279,12 @@ class GitHubRepository(
         private const val STARTER_REPO_COUNT = 3
         private const val REPOS_PER_SWEEP = 5
         private const val SYNC_LOG_RETENTION = 200
+        private const val PROCESSED_EVENTS_RETENTION = 2000
         private const val SQL_IN_CHUNK = 500
 
-        private val FAILED_CONCLUSIONS = setOf("FAILURE", "FAILED", "TIMED_OUT", "STARTUP_FAILURE")
         private val ITEM_URL_REGEX = Regex("^https://github\\.com/[^/]+/[^/]+/(pull|issues)/\\d+$")
+        private val API_ACTIONS_RUN_URL_REGEX =
+            Regex("^https://api\\.github\\.com/repos/([^/]+)/([^/]+)/actions/runs/(\\d+)")
         private val API_SUBJECT_URL_REGEX =
             Regex("^https://api\\.github\\.com/repos/([^/]+)/([^/]+)/([^/?#]+)(?:/([^/?#]+))?")
     }

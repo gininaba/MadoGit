@@ -73,7 +73,60 @@ data class GitHubEventDto(
     val type: String,
     val actor: UserSummaryDto,
     val repo: EventRepoDto,
-    @Json(name = "created_at") val createdAt: String
+    @Json(name = "created_at") val createdAt: String,
+    val payload: GitHubEventPayloadDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GitHubEventPayloadDto(
+    val action: String? = null,
+    val ref: String? = null,
+    val head: String? = null,
+    val size: Int? = null,
+    val commits: List<EventCommitDto>? = null,
+    val comment: EventCommentDto? = null,
+    val review: EventReviewDto? = null,
+    @Json(name = "pull_request") val pullRequest: EventPullRequestSummaryDto? = null,
+    val issue: EventIssueSummaryDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EventCommitDto(
+    val sha: String? = null,
+    val message: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EventCommentDto(
+    val id: Long? = null,
+    val body: String? = null,
+    @Json(name = "html_url") val htmlUrl: String? = null,
+    @Json(name = "commit_id") val commitId: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EventReviewDto(
+    val id: Long? = null,
+    val state: String? = null,
+    val body: String? = null,
+    @Json(name = "html_url") val htmlUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EventPullRequestSummaryDto(
+    val id: Long? = null,
+    val number: Int? = null,
+    val title: String? = null,
+    @Json(name = "html_url") val htmlUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class EventIssueSummaryDto(
+    val id: Long? = null,
+    val number: Int? = null,
+    val title: String? = null,
+    @Json(name = "html_url") val htmlUrl: String? = null,
+    @Json(name = "pull_request") val pullRequest: IssuePullRequestRefDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -175,4 +228,10 @@ data class OAuthTokenResponse(
     val scope: String?,
     val error: String?,
     @Json(name = "error_description") val errorDescription: String?
+)
+
+@JsonClass(generateAdapter = true)
+data class GraphQLQueryDto(
+    val query: String,
+    val variables: Map<String, String> = emptyMap()
 )

@@ -1,7 +1,14 @@
 package com.aipos.madogit
 
 import com.aipos.madogit.data.api.GitHubApiService
+import com.aipos.madogit.data.api.models.EventCommentDto
+import com.aipos.madogit.data.api.models.EventCommitDto
+import com.aipos.madogit.data.api.models.EventIssueSummaryDto
+import com.aipos.madogit.data.api.models.EventPullRequestSummaryDto
+import com.aipos.madogit.data.api.models.EventRepoDto
+import com.aipos.madogit.data.api.models.EventReviewDto
 import com.aipos.madogit.data.api.models.GitHubEventDto
+import com.aipos.madogit.data.api.models.GitHubEventPayloadDto
 import com.aipos.madogit.data.api.models.GitHubIssueDto
 import com.aipos.madogit.data.api.models.GitHubNotificationDto
 import com.aipos.madogit.data.api.models.GitHubPullRequestDto
@@ -22,6 +29,8 @@ import com.aipos.madogit.data.repository.NotificationPreferences
 import com.aipos.madogit.notifications.NotificationDispatcher
 import kotlinx.coroutines.delay
 import retrofit2.Response
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -37,6 +46,8 @@ class FakeGitHubApiService : GitHubApiService {
     var pullRequests: Map<String, List<GitHubPullRequestDto>> = emptyMap()
     var issues: Map<String, List<GitHubIssueDto>> = emptyMap()
     var releases: Map<String, List<GitHubReleaseDto>> = emptyMap()
+    var repoEvents: Map<String, List<GitHubEventDto>> = emptyMap()
+    var oauthScopesHeader: String? = "repo, notifications, workflow, read:user"
     var rateRemaining = 5000
     var rateLimitDelayMs = 0L
     var rateLimitError: Exception? = null
@@ -50,12 +61,21 @@ class FakeGitHubApiService : GitHubApiService {
 
     override suspend fun getCurrentUser(): GitHubUserDto = user
 
+    override suspend fun getCurrentUserResponse(): Response<GitHubUserDto> {
+        val headerValue = oauthScopesHeader
+        return if (headerValue != null) {
+            Response.success(user, okhttp3.Headers.headersOf("X-OAuth-Scopes", headerValue))
+        } else {
+            Response.success(user)
+        }
+    }
+
     override suspend fun getUserRepos(perPage: Int, sort: String, type: String, page: Int): List<GitHubRepoDto> {
         repoPagesRequested.add(page)
         return repos.drop((page - 1) * perPage).take(perPage)
     }
 
-    override suspend fun getNotifications(all: Boolean, participating: Boolean): List<GitHubNotificationDto> {
+    override suspend fun getNotifications(all: Boolean, participating: Boolean, perPage: Int): List<GitHubNotificationDto> {
         notificationsCalls.incrementAndGet()
         return notifications
     }
@@ -68,7 +88,8 @@ class FakeGitHubApiService : GitHubApiService {
     override suspend fun markAllNotificationsAsRead(body: Map<String, Boolean>): Response<Unit> =
         Response.success(Unit)
 
-    override suspend fun getRepoEvents(owner: String, repo: String, perPage: Int): List<GitHubEventDto> = emptyList()
+    override suspend fun getRepoEvents(owner: String, repo: String, perPage: Int): List<GitHubEventDto> =
+        repoEvents["$owner/$repo"].orEmpty()
 
     override suspend fun getReceivedEvents(username: String, perPage: Int): List<GitHubEventDto> = emptyList()
 
@@ -80,7 +101,9 @@ class FakeGitHubApiService : GitHubApiService {
         return pullRequests["$owner/$repo"].orEmpty()
     }
 
-    override suspend fun getIssues(owner: String, repo: String, state: String, perPage: Int): List<GitHubIssueDto> =
+    override suspend fun getIssues(
+        owner: String, repo: String, state: String, perPage: Int, sort: String, direction: String
+    ): List<GitHubIssueDto> =
         issues["$owner/$repo"].orEmpty()
 
     override suspend fun getWorkflowRuns(owner: String, repo: String, perPage: Int): GitHubWorkflowRunsResponse {
@@ -103,6 +126,11 @@ class FakeGitHubApiService : GitHubApiService {
     override suspend fun exchangeOAuthToken(
         url: String, clientId: String, clientSecret: String, code: String, redirectUri: String
     ): OAuthTokenResponse = OAuthTokenResponse(null, null, null, "unsupported", null)
+
+    var graphQLResponseString: String = "{\"data\":{}}"
+
+    override suspend fun executeGraphQL(request: com.aipos.madogit.data.api.models.GraphQLQueryDto): okhttp3.ResponseBody =
+        graphQLResponseString.toResponseBody("application/json".toMediaTypeOrNull())
 
     companion object {
         fun owner(login: String = "octo") = UserSummaryDto(1L, login, "https://avatars/$login", "https://github.com/$login")
@@ -156,7 +184,14 @@ class FakeGitHubApiService : GitHubApiService {
             runNumber = runNumber
         )
 
-        fun pr(id: Long, number: Int = id.toInt(), state: String = "open", mergedAt: String? = null, repoFullName: String = "octo/repo1") =
+        fun pr(
+            id: Long,
+            number: Int = id.toInt(),
+            state: String = "open",
+            mergedAt: String? = null,
+            repoFullName: String = "octo/repo1",
+            requestedReviewers: List<UserSummaryDto> = emptyList()
+        ) =
             GitHubPullRequestDto(
                 id = id,
                 number = number,
@@ -166,8 +201,103 @@ class FakeGitHubApiService : GitHubApiService {
                 createdAt = "2026-10-01T10:00:00Z",
                 updatedAt = "2026-10-01T11:00:00Z",
                 user = owner("contributor"),
+                requestedReviewers = requestedReviewers,
                 mergedAt = mergedAt
             )
+
+        fun issue(
+            id: Long,
+            number: Int = id.toInt(),
+            state: String = "open",
+            repoFullName: String = "octo/repo1",
+            assignees: List<UserSummaryDto> = emptyList()
+        ) = GitHubIssueDto(
+            id = id,
+            number = number,
+            title = "Issue $number",
+            state = state,
+            htmlUrl = "https://github.com/$repoFullName/issues/$number",
+            createdAt = "2026-10-01T10:00:00Z",
+            updatedAt = "2026-10-01T11:00:00Z",
+            user = owner("reporter"),
+            assignees = assignees
+        )
+
+        fun pushEvent(
+            id: String,
+            actorLogin: String = "teammate",
+            repoFullName: String = "octo/repo1",
+            branch: String = "main",
+            commitMessage: String = "feat: add activity feed"
+        ) = GitHubEventDto(
+            id = id,
+            type = "PushEvent",
+            actor = owner(actorLogin),
+            repo = EventRepoDto(1L, repoFullName, "https://api.github.com/repos/$repoFullName"),
+            createdAt = "2026-10-02T12:00:00Z",
+            payload = GitHubEventPayloadDto(
+                ref = "refs/heads/$branch",
+                head = "abcdef1234567890",
+                size = 1,
+                commits = listOf(EventCommitDto(sha = "abcdef1234567890", message = commitMessage))
+            )
+        )
+
+        fun prReviewEvent(
+            id: String,
+            state: String,
+            actorLogin: String = "reviewer",
+            repoFullName: String = "octo/repo1",
+            prNumber: Int = 42
+        ) = GitHubEventDto(
+            id = id,
+            type = "PullRequestReviewEvent",
+            actor = owner(actorLogin),
+            repo = EventRepoDto(1L, repoFullName, "https://api.github.com/repos/$repoFullName"),
+            createdAt = "2026-10-02T12:05:00Z",
+            payload = GitHubEventPayloadDto(
+                action = "submitted",
+                review = EventReviewDto(
+                    id = 99L,
+                    state = state,
+                    body = "Looks good",
+                    htmlUrl = "https://github.com/$repoFullName/pull/$prNumber#pullrequestreview-99"
+                ),
+                pullRequest = EventPullRequestSummaryDto(
+                    id = 42L,
+                    number = prNumber,
+                    title = "Add feature",
+                    htmlUrl = "https://github.com/$repoFullName/pull/$prNumber"
+                )
+            )
+        )
+
+        fun issueCommentEvent(
+            id: String,
+            actorLogin: String = "teammate",
+            repoFullName: String = "octo/repo1",
+            issueNumber: Int = 7
+        ) = GitHubEventDto(
+            id = id,
+            type = "IssueCommentEvent",
+            actor = owner(actorLogin),
+            repo = EventRepoDto(1L, repoFullName, "https://api.github.com/repos/$repoFullName"),
+            createdAt = "2026-10-02T12:10:00Z",
+            payload = GitHubEventPayloadDto(
+                action = "created",
+                comment = EventCommentDto(
+                    id = 500L,
+                    body = "Can you check this?",
+                    htmlUrl = "https://github.com/$repoFullName/issues/$issueNumber#issuecomment-500"
+                ),
+                issue = EventIssueSummaryDto(
+                    id = 7L,
+                    number = issueNumber,
+                    title = "Bug report",
+                    htmlUrl = "https://github.com/$repoFullName/issues/$issueNumber"
+                )
+            )
+        )
     }
 }
 

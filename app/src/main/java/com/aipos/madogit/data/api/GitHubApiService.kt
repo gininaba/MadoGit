@@ -9,7 +9,9 @@ import com.aipos.madogit.data.api.models.GitHubReleaseDto
 import com.aipos.madogit.data.api.models.GitHubRepoDto
 import com.aipos.madogit.data.api.models.GitHubUserDto
 import com.aipos.madogit.data.api.models.GitHubWorkflowRunsResponse
+import com.aipos.madogit.data.api.models.GraphQLQueryDto
 import com.aipos.madogit.data.api.models.OAuthTokenResponse
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.Field
@@ -28,6 +30,9 @@ interface GitHubApiService {
     @GET("user")
     suspend fun getCurrentUser(): GitHubUserDto
 
+    @GET("user")
+    suspend fun getCurrentUserResponse(): Response<GitHubUserDto>
+
     @GET("user/repos")
     suspend fun getUserRepos(
         @Query("per_page") perPage: Int = 100,
@@ -39,7 +44,8 @@ interface GitHubApiService {
     @GET("notifications")
     suspend fun getNotifications(
         @Query("all") all: Boolean = true,
-        @Query("participating") participating: Boolean = false
+        @Query("participating") participating: Boolean = false,
+        @Query("per_page") perPage: Int = 50
     ): List<GitHubNotificationDto>
 
     @PATCH("notifications/threads/{thread_id}")
@@ -81,7 +87,9 @@ interface GitHubApiService {
         @Path("owner") owner: String,
         @Path("repo") repo: String,
         @Query("state") state: String = "all",
-        @Query("per_page") perPage: Int = 20
+        @Query("per_page") perPage: Int = 20,
+        @Query("sort") sort: String = "updated",
+        @Query("direction") direction: String = "desc"
     ): List<GitHubIssueDto>
 
     @GET("repos/{owner}/{repo}/actions/runs")
@@ -111,4 +119,9 @@ interface GitHubApiService {
         @Field("code") code: String,
         @Field("redirect_uri") redirectUri: String
     ): OAuthTokenResponse
+
+    @POST("graphql")
+    suspend fun executeGraphQL(
+        @Body request: GraphQLQueryDto
+    ): ResponseBody
 }

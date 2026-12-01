@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,11 +45,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,7 +80,7 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier
 ) {
     var currentStep by rememberSaveable { mutableIntStateOf(0) }
-    val authState by viewModel.authState.collectAsState()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
 
     // Advance on any successful sign-in: the OAuth flow completes in MainActivity (browser
     // redirect), so AuthScreen's onAuthSuccess callback is never invoked for it.
@@ -173,7 +175,8 @@ private fun WelcomeStep(onNext: () -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .displayCutoutPadding(),
         contentAlignment = Alignment.Center
     ) {
         ResponsiveContentContainer(
@@ -252,7 +255,7 @@ private fun WelcomeStep(onNext: () -> Unit) {
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .heightIn(min = 52.dp)
                 .testTag("onboarding_get_started_button")
         ) {
             Text("Get Started", fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -322,7 +325,8 @@ private fun SetupCompletedStep(onFinish: () -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .displayCutoutPadding(),
         contentAlignment = Alignment.Center
     ) {
         ResponsiveContentContainer(
@@ -383,7 +387,7 @@ private fun SetupCompletedStep(onFinish: () -> Unit) {
             shape = MaterialTheme.shapes.medium,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .testTag("onboarding_launch_dashboard_button")
         ) {
             Text("Go to Dashboard", fontWeight = FontWeight.Bold, fontSize = 15.sp)

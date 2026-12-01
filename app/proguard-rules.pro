@@ -27,6 +27,11 @@
 -keepclasseswithmembers class * {
     @com.squareup.moshi.JsonClass <methods>;
 }
+-keep @com.squareup.moshi.JsonClass class * { *; }
+-keep class **JsonAdapter {
+    public <init>(com.squareup.moshi.Moshi);
+    public <init>(com.squareup.moshi.Moshi, java.lang.reflect.Type[]);
+}
 -keep class * extends com.squareup.moshi.JsonAdapter { *; }
 -keep class com.aipos.madogit.data.api.models.** { *; }
 -keepclassmembers class com.aipos.madogit.data.api.models.** { *; }

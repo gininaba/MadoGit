@@ -47,6 +47,10 @@ class TokenManager(context: Context) {
     private fun loadInitialAuthState(): AuthState {
         val encryptedToken = prefs.getString(KEY_AUTH_TOKEN, null)
         val token = if (!encryptedToken.isNullOrBlank()) CryptoManager.decrypt(encryptedToken) else null
+        if (!encryptedToken.isNullOrBlank() && token.isNullOrBlank()) {
+            // Keystore key invalidated or ciphertext corrupted: drop unreadable token instead of failing repeatedly.
+            prefs.edit { remove(KEY_AUTH_TOKEN) }
+        }
         cachedToken = token?.ifBlank { null }
         val username = prefs.getString(KEY_USERNAME, null)
         val avatarUrl = prefs.getString(KEY_AVATAR_URL, null)
@@ -68,6 +72,9 @@ class TokenManager(context: Context) {
         cachedToken?.let { return it }
         val rawOrEncrypted = prefs.getString(KEY_AUTH_TOKEN, null) ?: return null
         val decrypted = CryptoManager.decrypt(rawOrEncrypted).ifBlank { null }
+        if (decrypted == null && rawOrEncrypted.isNotBlank()) {
+            prefs.edit { remove(KEY_AUTH_TOKEN) }
+        }
         cachedToken = decrypted
         return decrypted
     }

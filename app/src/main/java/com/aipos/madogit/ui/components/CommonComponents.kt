@@ -2,9 +2,15 @@ package com.aipos.madogit.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
-import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -17,22 +23,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallMerge
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Adjust
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,6 +62,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -51,51 +71,44 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import com.aipos.madogit.data.database.entities.GitHubNotificationEntity
-
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.material.icons.automirrored.filled.CallMerge
-import androidx.compose.material.icons.filled.Adjust
-import androidx.compose.material.icons.filled.Cancel
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.LocalOffer
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.draw.rotate
-
-/** ThreadLocal date formatter to avoid allocating Date and SimpleDateFormat objects on every list scroll. */
-private val relativeDateFormatter = ThreadLocal.withInitial {
-    java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
-}
+import com.aipos.madogit.data.database.entities.WORKFLOW_FAILED_STATES
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ResponsiveContentContainer(
     modifier: Modifier = Modifier,
-    maxWidth: androidx.compose.ui.unit.Dp = 860.dp,
+    maxWidth: Dp = 860.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Box(
@@ -113,20 +126,119 @@ fun ResponsiveContentContainer(
 }
 
 @Composable
+fun MadoScreenHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        actions()
+    }
+}
+
+@Composable
+fun MadoSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    inputTestTag: String? = null
+) {
+    val fieldModifier = if (inputTestTag != null) {
+        Modifier
+            .fillMaxWidth()
+            .testTag(inputTestTag)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = {
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear search",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        },
+        singleLine = true,
+        shape = MaterialTheme.shapes.medium,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier.then(fieldModifier)
+    )
+}
+
+@Composable
 fun StatusBadge(
     text: String,
     category: String = "",
     actionState: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val upperAction = actionState?.uppercase()
     val (bgColor, textColor) = when {
-        actionState?.uppercase() in listOf("FAILED", "FAILURE", "ERROR", "TIMED_OUT") ->
+        upperAction in WORKFLOW_FAILED_STATES || upperAction == "CHANGES_REQUESTED" ->
             Pair(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-        actionState?.uppercase() in listOf("SUCCESS", "PASSED") ->
+        upperAction in setOf("SUCCESS", "PASSED", "APPROVED") ->
             Pair(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-        actionState?.uppercase() in listOf("MERGED") ->
+        upperAction == "MERGED" ->
             Pair(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
-        actionState?.uppercase() in listOf("REVIEW_REQUESTED", "ASSIGNED") || text.contains("review", ignoreCase = true) ->
+        upperAction in setOf("REVIEW_REQUESTED", "ASSIGNED") || text.contains("review", ignoreCase = true) ->
             Pair(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
         category.equals("PR", ignoreCase = true) ->
             Pair(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
@@ -139,10 +251,10 @@ fun StatusBadge(
     }
 
     val icon: ImageVector? = when {
-        actionState?.uppercase() in listOf("FAILED", "FAILURE", "ERROR", "TIMED_OUT") -> Icons.Default.Cancel
-        actionState?.uppercase() in listOf("SUCCESS", "PASSED") -> Icons.Default.CheckCircle
-        actionState?.uppercase() == "MERGED" -> Icons.AutoMirrored.Filled.CallMerge
-        actionState?.uppercase() == "REVIEW_REQUESTED" || text.contains("review", ignoreCase = true) -> Icons.Default.Visibility
+        upperAction in WORKFLOW_FAILED_STATES || upperAction == "CHANGES_REQUESTED" -> Icons.Default.Cancel
+        upperAction in setOf("SUCCESS", "PASSED", "APPROVED") -> Icons.Default.CheckCircle
+        upperAction == "MERGED" -> Icons.AutoMirrored.Filled.CallMerge
+        upperAction == "REVIEW_REQUESTED" || text.contains("review", ignoreCase = true) -> Icons.Default.Visibility
         category.equals("PR", ignoreCase = true) -> Icons.AutoMirrored.Filled.CallMerge
         category.equals("ISSUE", ignoreCase = true) -> Icons.Default.Adjust
         category.equals("WORKFLOW", ignoreCase = true) -> Icons.Default.PlayCircle
@@ -158,13 +270,18 @@ fun StatusBadge(
     }.ifEmpty { text }
 
     val badgeText = when (cleanText.uppercase()) {
-        "WORKFLOW_FAILED", "FAILED", "FAILURE" -> "Build Failed"
+        "WORKFLOW_FAILED", "FAILED", "FAILURE", "STARTUP_FAILURE" -> "Build Failed"
         "WORKFLOW_SUCCESS", "SUCCESS", "PASSED" -> "Build Passed"
         "REVIEW_REQUESTED" -> "Review Needed"
+        "APPROVED" -> "PR Approved"
+        "CHANGES_REQUESTED" -> "Changes Requested"
         "ASSIGNED" -> "Assigned"
         "PR_OPENED" -> "PR Opened"
         "ISSUE_OPENED" -> "Issue Opened"
+        "ISSUE_CLOSED", "CLOSED" -> "Closed"
         "RELEASE_PUBLISHED", "PUBLISHED" -> "Released"
+        "COMMIT", "PUSHED" -> "Commit Pushed"
+        "COMMENT", "COMMENTED" -> "New Comment"
         "TIMED_OUT" -> "Timed Out"
         "MERGED" -> "Merged"
         else -> cleanText.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
@@ -204,15 +321,15 @@ fun StatusBadge(
  * Uses calendar boundaries rather than 24h windows so that, e.g., 23:00 two days ago is never "Yesterday".
  */
 fun notificationDayBucket(timestamp: Long, now: Long = System.currentTimeMillis()): String {
-    val startOfToday = java.util.Calendar.getInstance().apply {
+    val startOfToday = Calendar.getInstance().apply {
         timeInMillis = now
-        set(java.util.Calendar.HOUR_OF_DAY, 0)
-        set(java.util.Calendar.MINUTE, 0)
-        set(java.util.Calendar.SECOND, 0)
-        set(java.util.Calendar.MILLISECOND, 0)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
     }
     fun daysAgo(days: Int): Long =
-        (startOfToday.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_YEAR, -days) }.timeInMillis
+        (startOfToday.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -days) }.timeInMillis
 
     return when {
         timestamp >= startOfToday.timeInMillis -> "Today"
@@ -236,10 +353,17 @@ fun formatRelativeTime(timestamp: Long): String {
         hours < 24 -> "${hours}h ago"
         notificationDayBucket(timestamp, now) == "Yesterday" -> "Yesterday"
         days < 7 -> "${days.coerceAtLeast(1)}d ago"
-        else -> {
-            val date = java.util.Date(timestamp)
-            relativeDateFormatter.get()?.format(date) ?: ""
-        }
+        else -> formatShortMonthDay(timestamp)
+    }
+}
+
+private fun formatShortMonthDay(timestamp: Long): String {
+    val locale = Locale.getDefault()
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val formatter = DateTimeFormatter.ofPattern("MMM d", locale)
+        Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).format(formatter)
+    } else {
+        SimpleDateFormat("MMM d", locale).format(Date(timestamp))
     }
 }
 
@@ -266,7 +390,7 @@ fun OfflineBanner(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -284,13 +408,13 @@ fun OfflineBanner(
                 )
                 IconButton(
                     onClick = onRetry,
-                    modifier = Modifier.size(28.dp).testTag("offline_retry_button")
+                    modifier = Modifier.testTag("offline_retry_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Retry connection",
                         tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -352,7 +476,9 @@ fun EmptyStateView(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                modifier = Modifier.testTag("empty_state_action_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("empty_state_action_button")
             ) {
                 Text(
                     text = actionButtonLabel,
@@ -368,28 +494,39 @@ fun EmptyStateView(
 fun SyncButton(
     isSyncing: Boolean,
     onSyncClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Default.Sync,
+    idleDescription: String = "Sync GitHub now",
+    activeDescription: String = "Syncing with GitHub...",
+    idleTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    testTagValue: String = "sync_action_button"
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "sync_spin")
-    val angle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "sync_rotation"
-    )
+    // Only run the infinite rotation transition while actively syncing to avoid idle frame wakeups.
+    val angle = if (isSyncing) {
+        val infiniteTransition = rememberInfiniteTransition(label = "sync_spin")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "sync_rotation"
+        )
+        animated
+    } else {
+        0f
+    }
 
     IconButton(
         onClick = onSyncClick,
         enabled = !isSyncing,
-        modifier = modifier.testTag("sync_action_button")
+        modifier = modifier.testTag(testTagValue)
     ) {
         Icon(
-            imageVector = Icons.Default.Sync,
-            contentDescription = if (isSyncing) "Syncing with GitHub..." else "Sync GitHub now",
-            tint = if (isSyncing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            imageVector = icon,
+            contentDescription = if (isSyncing) activeDescription else idleDescription,
+            tint = if (isSyncing) MaterialTheme.colorScheme.primary else idleTint,
             modifier = if (isSyncing) Modifier.rotate(angle) else Modifier
         )
     }
@@ -457,6 +594,14 @@ fun MadoSwipeToDismissItem(
         }
     )
 
+    // If an item remains composed or is restored via Undo, ensure its swipe box snaps back cleanly.
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            delay(350)
+            dismissState.reset()
+        }
+    }
+
     SwipeToDismissBox(
         state = dismissState,
         modifier = modifier,
@@ -479,7 +624,7 @@ fun MadoSwipeToDismissItem(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Check,
-                            contentDescription = "Mark Read",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -501,7 +646,7 @@ fun MadoSwipeToDismissItem(
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = Icons.Default.DeleteSweep,
-                            contentDescription = "Dismiss",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
@@ -542,7 +687,8 @@ fun LanguageDot(
 fun RateLimitGauge(
     remaining: Int,
     limit: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    resetTimestampSeconds: Long = 0L
 ) {
     val progress = if (limit > 0) (remaining.toFloat() / limit.toFloat()).coerceIn(0f, 1f) else 1f
     val progressColor = when {
@@ -551,23 +697,60 @@ fun RateLimitGauge(
         else -> MaterialTheme.colorScheme.error
     }
 
+    val nowSeconds by produceState(
+        initialValue = System.currentTimeMillis() / 1000,
+        key1 = resetTimestampSeconds
+    ) {
+        if (resetTimestampSeconds > 0L) {
+            while (true) {
+                value = System.currentTimeMillis() / 1000
+                delay(60_000L)
+            }
+        }
+    }
+
+    val resetText = if (resetTimestampSeconds > 0L) {
+        val diffSeconds = resetTimestampSeconds - nowSeconds
+        when {
+            diffSeconds <= 0 -> "Resets soon"
+            diffSeconds < 60 -> "Resets in <1m"
+            diffSeconds < 3600 -> "Resets in ${diffSeconds / 60}m"
+            else -> {
+                val hours = diffSeconds / 3600
+                val mins = (diffSeconds % 3600) / 60
+                "Resets in ${hours}h ${mins}m"
+            }
+        }
+    } else {
+        ""
+    }
+
     Column(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "GitHub API Rate Quota",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (resetText.isNotBlank()) "GitHub API Rate Quota • $resetText" else "GitHub API Rate Quota",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "$remaining / $limit",
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                color = progressColor
+                color = progressColor,
+                maxLines = 1
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -614,7 +797,7 @@ fun GitHubEventCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable {
+            .clickable(role = Role.Button) {
                 if (onCardClick != null) {
                     onCardClick()
                 } else {
@@ -647,7 +830,7 @@ fun GitHubEventCard(
                     if (!notification.avatarUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = notification.avatarUrl,
-                            contentDescription = notification.author,
+                            contentDescription = null,
                             modifier = Modifier
                                 .size(18.dp)
                                 .clip(CircleShape)
@@ -716,8 +899,13 @@ fun GitHubEventCard(
                 Text(
                     text = "@${notification.author}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -727,25 +915,26 @@ fun GitHubEventCard(
                         FilledTonalButton(
                             onClick = onMarkReadClick,
                             shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                             ),
                             modifier = Modifier
-                                .height(32.dp)
+                                .heightIn(min = 36.dp)
                                 .testTag("mark_read_${notification.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Check,
-                                contentDescription = "Mark as read",
-                                modifier = Modifier.size(13.dp)
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Mark Read",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
                     }
@@ -754,26 +943,27 @@ fun GitHubEventCard(
                         OutlinedButton(
                             onClick = onOpenClick,
                             shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 contentColor = MaterialTheme.colorScheme.primary
                             ),
                             modifier = Modifier
-                                .height(32.dp)
+                                .heightIn(min = 36.dp)
                                 .testTag("open_github_${notification.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Open in GitHub",
-                                modifier = Modifier.size(13.dp)
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = primaryActionLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
                             )
                         }
                     }
@@ -781,15 +971,13 @@ fun GitHubEventCard(
                     if (onDeleteClick != null) {
                         IconButton(
                             onClick = onDeleteClick,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("delete_notification_${notification.id}")
+                            modifier = Modifier.testTag("delete_notification_${notification.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = "Delete notification",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp)
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

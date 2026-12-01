@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="splash_background">#0D1117</color>
+
+    <!-- App Widget Colors (Dark) -->
+    <color name="widget_bg">#FF0D1117</color>
+    <color name="widget_card_bg">#FF161B22</color>
+    <color name="widget_text_primary">#FFF0F6FC</color>
+    <color name="widget_text_secondary">#FF8B949E</color>
+    <color name="widget_accent">#FF58A6FF</color>
+    <color name="widget_error">#FFF85149</color>
+    <color name="widget_border">#FF30363D</color>
 </resources>

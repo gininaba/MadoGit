@@ -80,6 +80,9 @@ class PreferencesRepository(context: Context) {
     private val _rateLimitInfo = MutableStateFlow(loadRateLimitInfo())
     val rateLimitInfo: StateFlow<Pair<Int, Int>> = _rateLimitInfo.asStateFlow() // Pair(remaining, limit)
 
+    private val _rateLimitReset = MutableStateFlow(prefs.getLong(KEY_RATE_LIMIT_RESET, 0L))
+    val rateLimitReset: StateFlow<Long> = _rateLimitReset.asStateFlow()
+
     /** Epoch millis of the last successful repository list refresh (0 = never). */
     val lastRepoRefresh: Long
         get() = prefs.getLong(KEY_LAST_REPO_REFRESH, 0L)
@@ -140,8 +143,8 @@ class PreferencesRepository(context: Context) {
     }
 
     private fun loadRateLimitInfo(): Pair<Int, Int> {
-        val remaining = prefs.getInt("rate_limit_remaining", 5000)
-        val limit = prefs.getInt("rate_limit_limit", 5000)
+        val remaining = prefs.getInt(KEY_RATE_LIMIT_REMAINING, DEFAULT_RATE_LIMIT)
+        val limit = prefs.getInt(KEY_RATE_LIMIT_LIMIT, DEFAULT_RATE_LIMIT)
         return Pair(remaining, limit)
     }
 
@@ -204,11 +207,17 @@ class PreferencesRepository(context: Context) {
         prefs.edit { putLong(KEY_LAST_SYNC_TIME, timestamp) }
     }
 
-    fun updateRateLimit(remaining: Int, limit: Int) {
+    fun updateRateLimit(remaining: Int, limit: Int, resetEpochSeconds: Long = 0L) {
         _rateLimitInfo.value = Pair(remaining, limit)
+        if (resetEpochSeconds > 0L) {
+            _rateLimitReset.value = resetEpochSeconds
+        }
         prefs.edit {
-            putInt("rate_limit_remaining", remaining)
-            putInt("rate_limit_limit", limit)
+            putInt(KEY_RATE_LIMIT_REMAINING, remaining)
+            putInt(KEY_RATE_LIMIT_LIMIT, limit)
+            if (resetEpochSeconds > 0L) {
+                putLong(KEY_RATE_LIMIT_RESET, resetEpochSeconds)
+            }
         }
     }
 
@@ -225,17 +234,26 @@ class PreferencesRepository(context: Context) {
     /** Resets per-account sync bookkeeping (used when signing out). */
     fun resetSyncState() {
         _lastSyncTimestamp.value = 0L
+        _rateLimitInfo.value = Pair(DEFAULT_RATE_LIMIT, DEFAULT_RATE_LIMIT)
+        _rateLimitReset.value = 0L
         prefs.edit {
             putLong(KEY_LAST_SYNC_TIME, 0L)
             putLong(KEY_LAST_REPO_REFRESH, 0L)
+            putLong(KEY_RATE_LIMIT_RESET, 0L)
+            remove(KEY_RATE_LIMIT_REMAINING)
+            remove(KEY_RATE_LIMIT_LIMIT)
             remove(KEY_CACHED_ACCOUNT)
         }
     }
 
     companion object {
+        private const val DEFAULT_RATE_LIMIT = 5000
         private const val KEY_FIRST_LAUNCH = "first_launch_done"
         private const val KEY_LAST_SYNC_TIME = "last_sync_timestamp"
         private const val KEY_LAST_REPO_REFRESH = "last_repo_refresh"
         private const val KEY_CACHED_ACCOUNT = "cached_account_login"
+        private const val KEY_RATE_LIMIT_RESET = "rate_limit_reset"
+        private const val KEY_RATE_LIMIT_REMAINING = "rate_limit_remaining"
+        private const val KEY_RATE_LIMIT_LIMIT = "rate_limit_limit"
     }
 }

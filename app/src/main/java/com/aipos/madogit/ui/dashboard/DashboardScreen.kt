@@ -18,16 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Error
@@ -38,15 +39,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,13 +55,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.aipos.madogit.R
 import com.aipos.madogit.data.auth.AuthState
 import com.aipos.madogit.data.database.entities.GitHubNotificationEntity
+import com.aipos.madogit.data.database.entities.effectiveTargetUrl
+import com.aipos.madogit.data.repository.AssistantSummary
 import com.aipos.madogit.data.repository.SyncStatus
 import com.aipos.madogit.ui.MainViewModel
 import com.aipos.madogit.ui.components.EmptyStateView
@@ -71,9 +76,7 @@ import com.aipos.madogit.ui.components.MadoPullToRefreshBox
 import com.aipos.madogit.ui.components.OfflineBanner
 import com.aipos.madogit.ui.components.RateLimitGauge
 import com.aipos.madogit.ui.components.ResponsiveContentContainer
-import com.aipos.madogit.ui.components.StatusBadge
 import com.aipos.madogit.ui.components.SyncButton
-import com.aipos.madogit.ui.components.formatRelativeTime
 import com.aipos.madogit.ui.components.openExternalUrl
 
 @Composable
@@ -82,20 +85,28 @@ fun DashboardScreen(
     onNavigateToNotifications: () -> Unit,
     onNavigateToRepositories: () -> Unit,
     onNavigateToAssistant: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onNavigateToAuth: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val authState by viewModel.authState.collectAsState()
-    val isOffline by viewModel.isOffline.collectAsState()
-    val syncStatus by viewModel.syncStatus.collectAsState()
-    val unreadCount by viewModel.unreadCount.collectAsState()
-    val monitoredCount by viewModel.monitoredCount.collectAsState()
-    val assistantSummary by viewModel.assistantSummary.collectAsState()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val unreadCount by viewModel.unreadCount.collectAsStateWithLifecycle()
+    val monitoredCount by viewModel.monitoredCount.collectAsStateWithLifecycle()
+    val assistantSummary by viewModel.assistantSummary.collectAsStateWithLifecycle()
     // Unfiltered: the Notifications screen filters must not hide activity from the dashboard
-    val recentNotifications by viewModel.recentNotifications.collectAsState()
-    val rateLimitInfo by viewModel.rateLimitInfo.collectAsState()
+    val recentNotifications by viewModel.recentNotifications.collectAsStateWithLifecycle()
+    val rateLimitInfo by viewModel.rateLimitInfo.collectAsStateWithLifecycle()
+    val rateLimitReset by viewModel.rateLimitReset.collectAsStateWithLifecycle()
 
     val isSyncing = syncStatus is SyncStatus.Syncing
+    val openNotification: (GitHubNotificationEntity) -> Unit = { notification ->
+        if (!notification.isRead) {
+            viewModel.markNotificationRead(notification.id)
+        }
+        openExternalUrl(context, notification.effectiveTargetUrl)
+    }
 
     MadoPullToRefreshBox(
         isRefreshing = isSyncing,
@@ -104,119 +115,156 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        ResponsiveContentContainer(maxWidth = 960.dp) {
+        ResponsiveContentContainer(
+            maxWidth = 1120.dp,
+            modifier = Modifier.fillMaxSize()
+        ) {
             OfflineBanner(
                 isOffline = isOffline,
                 onRetry = { viewModel.triggerSync() }
             )
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                // 1. Account Profile Card
-                item {
-                    AccountCard(
-                        authState = authState,
-                        monitoredCount = monitoredCount,
-                        isSyncing = isSyncing,
-                        onSyncClick = { viewModel.triggerSync() },
-                        rateLimitInfo = rateLimitInfo,
-                        isOffline = isOffline,
-                        onManageReposClick = onNavigateToRepositories,
-                        onSignInClick = onNavigateToRepositories
-                    )
-                }
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useTwoColumnTimeline = maxWidth >= 840.dp
+                val syncNowLabel = stringResource(R.string.action_sync_now)
 
-                // 2. Assistant Highlight Banner (if there are actionable items)
-                if (assistantSummary.totalActionableItems > 0) {
-                    item {
-                        AssistantBannerCard(
-                            summary = assistantSummary,
-                            onViewAssistantClick = onNavigateToAssistant
-                        )
-                    }
-                }
-
-                // 3. Activity Summary Metrics Grid
-                item {
-                    ActivityMetricsGrid(
-                        unreadCount = unreadCount,
-                        pendingReviews = assistantSummary.pendingReviewRequests,
-                        assignedIssues = assistantSummary.assignedIssues,
-                        failedWorkflows = assistantSummary.failedWorkflows,
-                        onNavigateToNotifications = onNavigateToNotifications,
-                        onNavigateToAssistant = onNavigateToAssistant
-                    )
-                }
-
-                // 4. Recent GitHub Events & Alerts Timeline
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                if (useTwoColumnTimeline) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Recent Activity Timeline",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "View All",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { onNavigateToNotifications() }
-                                .padding(4.dp)
-                        )
-                    }
-                }
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            AccountCard(
+                                authState = authState,
+                                monitoredCount = monitoredCount,
+                                isSyncing = isSyncing,
+                                onSyncClick = { viewModel.triggerSync() },
+                                rateLimitInfo = rateLimitInfo,
+                                isOffline = isOffline,
+                                onManageReposClick = onNavigateToRepositories,
+                                onSignInClick = onNavigateToAuth,
+                                rateLimitReset = rateLimitReset
+                            )
+                        }
 
-                if (recentNotifications.isEmpty()) {
-                    item {
-                        EmptyStateView(
-                            icon = Icons.Default.CheckCircle,
-                            title = "You're all caught up!",
-                            description = "No new events or notifications found on your monitored repositories.",
-                            actionButtonLabel = "Sync Now",
-                            onActionClick = { viewModel.triggerSync() }
-                        )
+                        if (assistantSummary.totalActionableItems > 0) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                AssistantBannerCard(
+                                    summary = assistantSummary,
+                                    onViewAssistantClick = onNavigateToAssistant
+                                )
+                            }
+                        }
+
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            ActivityMetricsGrid(
+                                unreadCount = unreadCount,
+                                pendingReviews = assistantSummary.pendingReviewRequests,
+                                assignedIssues = assistantSummary.assignedIssues,
+                                failedWorkflows = assistantSummary.failedWorkflows,
+                                onNavigateToNotifications = onNavigateToNotifications,
+                                onNavigateToAssistant = onNavigateToAssistant
+                            )
+                        }
+
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            TimelineSectionHeader(onNavigateToNotifications = onNavigateToNotifications)
+                        }
+
+                        if (recentNotifications.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                EmptyStateView(
+                                    icon = Icons.Default.CheckCircle,
+                                    title = "You're all caught up!",
+                                    description = "No new events or notifications found on your monitored repositories.",
+                                    actionButtonLabel = syncNowLabel,
+                                    onActionClick = { viewModel.triggerSync() }
+                                )
+                            }
+                        } else {
+                            items(recentNotifications, key = { it.id }) { notification ->
+                                GitHubEventCard(
+                                    notification = notification,
+                                    onMarkReadClick = if (!notification.isRead) {
+                                        { viewModel.markNotificationRead(notification.id) }
+                                    } else null,
+                                    onOpenClick = { openNotification(notification) },
+                                    testTagPrefix = "timeline_event_card",
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
                     }
                 } else {
-                    items(recentNotifications, key = { it.id }) { notification ->
-                        GitHubEventCard(
-                            notification = notification,
-                            onCardClick = {
-                                if (!notification.isRead) {
-                                    viewModel.markNotificationRead(notification.id)
-                                }
-                                openExternalUrl(
-                                    context,
-                                    if (notification.targetUrl.isNotBlank()) notification.targetUrl
-                                    else "https://github.com/${notification.repoFullName}"
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        item {
+                            AccountCard(
+                                authState = authState,
+                                monitoredCount = monitoredCount,
+                                isSyncing = isSyncing,
+                                onSyncClick = { viewModel.triggerSync() },
+                                rateLimitInfo = rateLimitInfo,
+                                isOffline = isOffline,
+                                onManageReposClick = onNavigateToRepositories,
+                                onSignInClick = onNavigateToAuth,
+                                rateLimitReset = rateLimitReset
+                            )
+                        }
+
+                        if (assistantSummary.totalActionableItems > 0) {
+                            item {
+                                AssistantBannerCard(
+                                    summary = assistantSummary,
+                                    onViewAssistantClick = onNavigateToAssistant
                                 )
-                            },
-                            onMarkReadClick = if (!notification.isRead) {
-                                { viewModel.markNotificationRead(notification.id) }
-                            } else null,
-                            onOpenClick = {
-                                if (!notification.isRead) {
-                                    viewModel.markNotificationRead(notification.id)
-                                }
-                                openExternalUrl(
-                                    context,
-                                    if (notification.targetUrl.isNotBlank()) notification.targetUrl
-                                    else "https://github.com/${notification.repoFullName}"
+                            }
+                        }
+
+                        item {
+                            ActivityMetricsGrid(
+                                unreadCount = unreadCount,
+                                pendingReviews = assistantSummary.pendingReviewRequests,
+                                assignedIssues = assistantSummary.assignedIssues,
+                                failedWorkflows = assistantSummary.failedWorkflows,
+                                onNavigateToNotifications = onNavigateToNotifications,
+                                onNavigateToAssistant = onNavigateToAssistant
+                            )
+                        }
+
+                        item {
+                            TimelineSectionHeader(onNavigateToNotifications = onNavigateToNotifications)
+                        }
+
+                        if (recentNotifications.isEmpty()) {
+                            item {
+                                EmptyStateView(
+                                    icon = Icons.Default.CheckCircle,
+                                    title = "You're all caught up!",
+                                    description = "No new events or notifications found on your monitored repositories.",
+                                    actionButtonLabel = syncNowLabel,
+                                    onActionClick = { viewModel.triggerSync() }
                                 )
-                            },
-                            testTagPrefix = "timeline_event_card",
-                            modifier = Modifier.animateItem()
-                        )
+                            }
+                        } else {
+                            items(recentNotifications, key = { it.id }) { notification ->
+                                GitHubEventCard(
+                                    notification = notification,
+                                    onMarkReadClick = if (!notification.isRead) {
+                                        { viewModel.markNotificationRead(notification.id) }
+                                    } else null,
+                                    onOpenClick = { openNotification(notification) },
+                                    testTagPrefix = "timeline_event_card",
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -224,6 +272,32 @@ fun DashboardScreen(
     }
 }
 
+@Composable
+private fun TimelineSectionHeader(onNavigateToNotifications: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Recent Activity Timeline",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold
+        )
+        TextButton(
+            onClick = onNavigateToNotifications,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "View All",
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
+    }
+}
 
 @Composable
 private fun AccountCard(
@@ -234,7 +308,8 @@ private fun AccountCard(
     rateLimitInfo: Pair<Int, Int>,
     isOffline: Boolean,
     onManageReposClick: () -> Unit,
-    onSignInClick: () -> Unit = {}
+    onSignInClick: () -> Unit = {},
+    rateLimitReset: Long = 0L
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -288,7 +363,9 @@ private fun AccountCard(
                             Text(
                                 text = "@${authState.username}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
@@ -298,16 +375,18 @@ private fun AccountCard(
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier
-                                        .clip(MaterialTheme.shapes.small)
-                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
-                                        .clickable { onManageReposClick() }
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Source, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                        Icon(
+                                            Icons.Default.Source,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
                                             text = "$monitoredCount repos",
@@ -320,13 +399,10 @@ private fun AccountCard(
                                 Surface(
                                     color = if (isOffline) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                                     shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier
-                                        .clip(MaterialTheme.shapes.small)
-                                        .border(
-                                            1.dp,
-                                            if (isOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
-                                            MaterialTheme.shapes.small
-                                        )
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isOffline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                                    )
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -358,21 +434,15 @@ private fun AccountCard(
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             SyncButton(
                                 isSyncing = isSyncing,
                                 onSyncClick = onSyncClick
                             )
-                            IconButton(
-                                onClick = onManageReposClick,
-                                modifier = Modifier.size(36.dp)
-                            ) {
+                            IconButton(onClick = onManageReposClick) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = "Manage Repos",
+                                    contentDescription = "Manage Monitored Repositories",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -421,17 +491,17 @@ private fun AccountCard(
                 Spacer(modifier = Modifier.height(14.dp))
                 RateLimitGauge(
                     remaining = rateLimitInfo.first,
-                    limit = rateLimitInfo.second
+                    limit = rateLimitInfo.second,
+                    resetTimestampSeconds = rateLimitReset
                 )
             }
         }
-
     }
 }
 
 @Composable
 private fun AssistantBannerCard(
-    summary: com.aipos.madogit.data.repository.AssistantSummary,
+    summary: AssistantSummary,
     onViewAssistantClick: () -> Unit
 ) {
     Surface(
@@ -441,7 +511,7 @@ private fun AssistantBannerCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable { onViewAssistantClick() }
+            .clickable(role = Role.Button, onClick = onViewAssistantClick)
             .testTag("assistant_banner_card")
     ) {
         Row(
@@ -459,7 +529,7 @@ private fun AssistantBannerCard(
             ) {
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Assistant AI",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.size(24.dp)
                 )
@@ -484,20 +554,29 @@ private fun AssistantBannerCard(
                     text = "${summary.pendingReviewRequests} review requests, ${summary.assignedIssues} issues, ${summary.failedWorkflows} failed runs",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = "View Assistant",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier.size(20.dp)
             )
         }
     }
 }
+
+private data class DashboardMetric(
+    val title: String,
+    val count: Int,
+    val icon: ImageVector,
+    val iconColor: Color,
+    val bgColor: Color,
+    val onClick: () -> Unit
+)
 
 @Composable
 private fun ActivityMetricsGrid(
@@ -508,111 +587,59 @@ private fun ActivityMetricsGrid(
     onNavigateToNotifications: () -> Unit,
     onNavigateToAssistant: () -> Unit
 ) {
+    val metrics = listOf(
+        DashboardMetric(
+            title = "Unread Alerts",
+            count = unreadCount,
+            icon = Icons.Default.Notifications,
+            iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            bgColor = MaterialTheme.colorScheme.primaryContainer,
+            onClick = onNavigateToNotifications
+        ),
+        DashboardMetric(
+            title = "Review Requests",
+            count = pendingReviews,
+            icon = Icons.Default.PlayArrow,
+            iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            bgColor = MaterialTheme.colorScheme.secondaryContainer,
+            onClick = onNavigateToAssistant
+        ),
+        DashboardMetric(
+            title = "Assigned Issues",
+            count = assignedIssues,
+            icon = Icons.Default.BugReport,
+            iconColor = MaterialTheme.colorScheme.onTertiaryContainer,
+            bgColor = MaterialTheme.colorScheme.tertiaryContainer,
+            onClick = onNavigateToAssistant
+        ),
+        DashboardMetric(
+            title = "Failed CI/CD",
+            count = failedWorkflows,
+            icon = Icons.Default.Error,
+            iconColor = MaterialTheme.colorScheme.onErrorContainer,
+            bgColor = MaterialTheme.colorScheme.errorContainer,
+            onClick = onNavigateToAssistant
+        )
+    )
+
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val isWide = maxWidth >= 600.dp
-        if (isWide) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                MetricCard(
-                    title = "Unread Alerts",
-                    count = unreadCount,
-                    icon = Icons.Default.Notifications,
-                    iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    bgColor = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigateToNotifications() }
-                )
-                MetricCard(
-                    title = "Review Requests",
-                    count = pendingReviews,
-                    icon = Icons.Default.PlayArrow,
-                    iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    bgColor = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigateToAssistant() }
-                )
-                MetricCard(
-                    title = "Assigned Issues",
-                    count = assignedIssues,
-                    icon = Icons.Default.BugReport,
-                    iconColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    bgColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigateToAssistant() }
-                )
-                MetricCard(
-                    title = "Failed CI/CD",
-                    count = failedWorkflows,
-                    icon = Icons.Default.Error,
-                    iconColor = MaterialTheme.colorScheme.onErrorContainer,
-                    bgColor = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onNavigateToAssistant() }
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+        // Use 4 columns only when each metric card has >= 180dp so labels never truncate.
+        val columns = if (maxWidth >= 760.dp) 4 else 2
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            metrics.chunked(columns).forEach { rowMetrics ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MetricCard(
-                        title = "Unread Alerts",
-                        count = unreadCount,
-                        icon = Icons.Default.Notifications,
-                        iconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        bgColor = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onNavigateToNotifications() }
-                    )
-
-                    MetricCard(
-                        title = "Review Requests",
-                        count = pendingReviews,
-                        icon = Icons.Default.PlayArrow,
-                        iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        bgColor = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onNavigateToAssistant() }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MetricCard(
-                        title = "Assigned Issues",
-                        count = assignedIssues,
-                        icon = Icons.Default.BugReport,
-                        iconColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        bgColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onNavigateToAssistant() }
-                    )
-
-                    MetricCard(
-                        title = "Failed CI/CD",
-                        count = failedWorkflows,
-                        icon = Icons.Default.Error,
-                        iconColor = MaterialTheme.colorScheme.onErrorContainer,
-                        bgColor = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onNavigateToAssistant() }
-                    )
+                    rowMetrics.forEach { metric ->
+                        MetricCard(
+                            metric = metric,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -621,11 +648,7 @@ private fun ActivityMetricsGrid(
 
 @Composable
 private fun MetricCard(
-    title: String,
-    count: Int,
-    icon: ImageVector,
-    iconColor: Color,
-    bgColor: Color,
+    metric: DashboardMetric,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -634,6 +657,7 @@ private fun MetricCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
             .clip(MaterialTheme.shapes.medium)
+            .clickable(role = Role.Button, onClick = metric.onClick)
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -643,28 +667,28 @@ private fun MetricCard(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(MaterialTheme.shapes.small)
-                    .background(bgColor),
+                    .background(metric.bgColor),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = icon,
+                    imageVector = metric.icon,
                     contentDescription = null,
-                    tint = iconColor,
+                    tint = metric.iconColor,
                     modifier = Modifier.size(20.dp)
                 )
             }
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "$count",
+                    text = "${metric.count}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = title,
+                    text = metric.title,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

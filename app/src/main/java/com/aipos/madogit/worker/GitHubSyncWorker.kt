@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.aipos.madogit.GitHubNotifierApp
 import com.aipos.madogit.data.repository.SyncStatus
+import com.aipos.madogit.widget.MadoGitWidgetProvider
 
 class GitHubSyncWorker(
     appContext: Context,
@@ -18,6 +19,7 @@ class GitHubSyncWorker(
 
         // runSync() never throws for API/network failures; it reports them as its outcome.
         val outcome = app.repository.runSync()
+        MadoGitWidgetProvider.updateAllWidgets(applicationContext)
         Log.d(TAG, "Background sync finished: $outcome (attempt ${runAttemptCount + 1})")
         return resultFor(outcome, runAttemptCount)
     }

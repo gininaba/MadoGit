@@ -46,6 +46,7 @@ class MainViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val lastSyncTimestamp: StateFlow<Long> = preferencesRepository.lastSyncTimestamp
     val rateLimitInfo: StateFlow<Pair<Int, Int>> = preferencesRepository.rateLimitInfo
+    val rateLimitReset: StateFlow<Long> = preferencesRepository.rateLimitReset
     val recentSyncLogs = repository.recentSyncLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -118,16 +119,13 @@ class MainViewModel(
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Assistant Summary
-    private val _assistantSummary = MutableStateFlow(AssistantSummary())
-    val assistantSummary: StateFlow<AssistantSummary> = _assistantSummary.asStateFlow()
+    // Assistant Summary derived directly from the live notifications stream (no redundant DB query)
+    val assistantSummary: StateFlow<AssistantSummary> =
+        repository.allNotifications
+            .map { notifications -> repository.computeAssistantSummary(notifications) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AssistantSummary())
 
     init {
-        viewModelScope.launch {
-            repository.allNotifications.collect {
-                _assistantSummary.value = repository.getAssistantSummary()
-            }
-        }
         // Opening the app with stale data refreshes it immediately (periodic work may be far off).
         val dataAge = System.currentTimeMillis() - preferencesRepository.lastSyncTimestamp.value
         if (authState.value is AuthState.Authenticated && dataAge > STALE_DATA_THRESHOLD_MS) {
@@ -159,6 +157,7 @@ class MainViewModel(
         viewModelScope.launch {
             val result = repository.connectWithToken(token)
             if (result.isSuccess) {
+                repository.consumeScopeWarning()?.let { _userMessage.value = it }
                 onComplete(true, null)
             } else {
                 onComplete(false, result.exceptionOrNull()?.message ?: "Failed to connect")
@@ -182,6 +181,7 @@ class MainViewModel(
 
             val result = repository.exchangeOAuthToken(code)
             if (result.isSuccess) {
+                repository.consumeScopeWarning()?.let { _userMessage.value = it }
                 onComplete(true, null)
             } else {
                 onComplete(false, result.exceptionOrNull()?.message)
@@ -230,15 +230,25 @@ class MainViewModel(
         }
     }
 
+    fun showUserMessage(message: String) {
+        _userMessage.value = message
+    }
+
     fun consumeUserMessage() {
         _userMessage.value = null
     }
 
-    /** Handles "View in App" from a system notification: mark it read and show the inbox. */
+    /** Handles "View in App" from a system notification: mark it read and reveal it in the inbox. */
     fun openNotificationFromSystem(notificationId: String) {
         markNotificationRead(notificationId)
         _selectedCategory.value = "ALL"
+        _unreadOnlyFilter.value = false
+        _notificationSearchQuery.value = ""
         _pendingNavigation.value = NavDestination.NOTIFICATIONS
+    }
+
+    fun navigateTo(destination: NavDestination) {
+        _pendingNavigation.value = destination
     }
 
     fun consumePendingNavigation() {
@@ -272,6 +282,12 @@ class MainViewModel(
     fun deleteNotification(id: String) {
         viewModelScope.launch {
             repository.deleteNotification(id)
+        }
+    }
+
+    fun restoreNotification(notification: GitHubNotificationEntity) {
+        viewModelScope.launch {
+            repository.restoreNotification(notification)
         }
     }
 

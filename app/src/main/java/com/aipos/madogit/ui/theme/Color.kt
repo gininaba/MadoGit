@@ -9,12 +9,12 @@ import androidx.compose.ui.graphics.Color
 // Dark Theme Colors (Fallback developer theme: Sapphire blue & Emerald accents)
 val md_theme_dark_primary = Color(0xFF58A6FF)
 val md_theme_dark_onPrimary = Color(0xFF002D6E)
-val md_theme_dark_primaryContainer = Color(0xFF1F6FEB)
+val md_theme_dark_primaryContainer = Color(0xFF154E9B)
 val md_theme_dark_onPrimaryContainer = Color(0xFFDDF4FF)
 
 val md_theme_dark_secondary = Color(0xFF3FB950)
 val md_theme_dark_onSecondary = Color(0xFF003A12)
-val md_theme_dark_secondaryContainer = Color(0xFF238636)
+val md_theme_dark_secondaryContainer = Color(0xFF165B26)
 val md_theme_dark_onSecondaryContainer = Color(0xFFDAFBE1)
 
 val md_theme_dark_tertiary = Color(0xFFBC8CFF)
@@ -120,48 +120,3 @@ fun getLanguageColor(language: String?): Color {
         else -> LangDefault
     }
 }
-
-// ==========================================
-// GitHub Developer Legacy Brand Palette (Fallback & Compatibility)
-// ==========================================
-val GhBackground = Color(0xFF0D1117)
-val GhSurface = Color(0xFF161B22)
-val GhSurfaceVariant = Color(0xFF21262D)
-val GhBorder = Color(0xFF30363D)
-val GhBorderSubtle = Color(0xFF21262D)
-
-// Accents
-val GhGreen = Color(0xFF238636)
-val GhGreenBright = Color(0xFF2EA44F)
-val GhGreenText = Color(0xFF3FB950)
-val GhGreenSubtle = Color(0xFF193222)
-
-val GhBlue = Color(0xFF1F6FEB)
-val GhBlueBright = Color(0xFF58A6FF)
-val GhBlueSubtle = Color(0xFF16233B)
-
-val GhPurple = Color(0xFF8957E5)
-val GhPurpleBright = Color(0xFFA371F7)
-val GhPurpleSubtle = Color(0xFF281E3B)
-
-val GhRed = Color(0xFFDA3633)
-val GhRedBright = Color(0xFFF85149)
-val GhRedSubtle = Color(0xFF3A1C1D)
-
-val GhYellow = Color(0xFFD29922)
-val GhYellowBright = Color(0xFFE3B341)
-val GhYellowSubtle = Color(0xFF352B18)
-
-// Text Colors
-val GhTextPrimary = Color(0xFFF0F6FC)
-val GhTextSecondary = Color(0xFF8B949E)
-val GhTextMuted = Color(0xFF6E7681)
-val GhTextTertiary = Color(0xFF484F58)
-
-// Light Theme Alternates
-val GhLightBackground = Color(0xFFF6F8FA)
-val GhLightSurface = Color(0xFFFFFFFF)
-val GhLightSurfaceVariant = Color(0xFFEAEFF5)
-val GhLightBorder = Color(0xFFD0D7DE)
-val GhLightTextPrimary = Color(0xFF1F2328)
-val GhLightTextSecondary = Color(0xFF656D76)

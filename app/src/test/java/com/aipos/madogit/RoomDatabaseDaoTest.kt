@@ -208,4 +208,46 @@ class RoomDatabaseDaoTest {
         assertNotNull(retrieved)
         assertEquals("Kotlin", retrieved?.language)
     }
+
+    @Test
+    fun `repoDao upsertRepos inserts new and updates existing repos atomically`() = runBlocking {
+        val repoDao = db.repoDao()
+        val initial = MonitoredRepoEntity(
+            id = 101L,
+            fullName = "owner/alpha",
+            name = "alpha",
+            owner = "owner",
+            isPrivate = false,
+            description = "v1",
+            stargazersCount = 1,
+            defaultBranch = "main",
+            htmlUrl = "https://github.com/owner/alpha",
+            isMonitored = true,
+            language = "Kotlin"
+        )
+        repoDao.upsertRepos(listOf(initial))
+        assertEquals("v1", repoDao.getRepoById(101L)?.description)
+
+        val updated = initial.copy(description = "v2", stargazersCount = 15)
+        val second = initial.copy(id = 102L, fullName = "owner/beta", name = "beta", isMonitored = false)
+        repoDao.upsertRepos(listOf(updated, second))
+
+        assertEquals("v2", repoDao.getRepoById(101L)?.description)
+        assertEquals(15, repoDao.getRepoById(101L)?.stargazersCount)
+        assertEquals(2, repoDao.getRepoCount())
+    }
+
+    @Test
+    fun `migration 3 to 4 creates targetUrl index cleanly`() {
+        val sqliteDb = db.openHelper.writableDatabase
+        AppDatabase.MIGRATION_3_4.migrate(sqliteDb)
+        sqliteDb.query("PRAGMA index_list(`notifications`)").use { cursor ->
+            val indexNames = mutableListOf<String>()
+            val nameCol = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (nameCol >= 0) indexNames.add(cursor.getString(nameCol))
+            }
+            assertTrue(indexNames.contains("index_notifications_targetUrl"))
+        }
+    }
 }

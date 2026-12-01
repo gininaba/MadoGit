@@ -32,7 +32,8 @@ data class MonitoredRepoEntity(
     indices = [
         Index("timestamp"),
         Index("category"),
-        Index("isRead")
+        Index("isRead"),
+        Index("targetUrl")
     ]
 )
 data class GitHubNotificationEntity(
@@ -50,6 +51,28 @@ data class GitHubNotificationEntity(
     val isNotified: Boolean = false,
     val actionState: String? = null
 )
+
+val WORKFLOW_FAILED_STATES = setOf("FAILURE", "FAILED", "TIMED_OUT", "STARTUP_FAILURE", "ERROR")
+
+val GitHubNotificationEntity.effectiveTargetUrl: String
+    get() = if (targetUrl.isNotBlank()) targetUrl else "https://github.com/$repoFullName"
+
+fun GitHubNotificationEntity.isFailedWorkflow(): Boolean {
+    val action = actionState?.uppercase()
+    return category == "WORKFLOW" && (
+        eventType == "WORKFLOW_FAILED" ||
+            action in WORKFLOW_FAILED_STATES ||
+            (id.startsWith("gh_thread_") && title.contains("failed", ignoreCase = true))
+    )
+}
+
+fun GitHubNotificationEntity.isPendingReview(): Boolean {
+    return category == "PR" && (actionState == "REVIEW_REQUESTED" || eventType.contains("REVIEW"))
+}
+
+fun GitHubNotificationEntity.isAssignedIssue(): Boolean {
+    return category == "ISSUE" && (eventType == "ASSIGNED" || actionState == "ASSIGNED")
+}
 
 @Entity(
     tableName = "processed_events",

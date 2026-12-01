@@ -47,18 +47,45 @@ object ApiClient {
         }
     }
 
+    @Synchronized
+    fun evictCache() {
+        try {
+            httpCache?.evictAll()
+        } catch (_: Exception) {
+            // Ignore disk eviction errors
+        }
+    }
+
     fun createRetrofit(
         tokenManager: TokenManager,
-        onRateLimitUpdated: ((Int, Int) -> Unit)? = null
+        onRateLimitUpdated: ((remaining: Int, limit: Int, reset: Long) -> Unit)? = null
+    ): GitHubApiService {
+        return buildService(
+            tokenProvider = { tokenManager.getAccessToken() },
+            onRateLimitUpdated = onRateLimitUpdated
+        )
+    }
+
+    fun createRetrofitWithToken(token: String): GitHubApiService {
+        val trimmed = token.trim()
+        return buildService(
+            tokenProvider = { trimmed },
+            useCache = false
+        )
+    }
+
+    private fun buildService(
+        tokenProvider: () -> String?,
+        onRateLimitUpdated: ((remaining: Int, limit: Int, reset: Long) -> Unit)? = null,
+        useCache: Boolean = true
     ): GitHubApiService {
         val authInterceptor = Interceptor { chain ->
             val originalRequest = chain.request()
             val requestBuilder = originalRequest.newBuilder()
                 .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "GitHub-Assistant-Notifier-Android")
+                .header("User-Agent", "MadoGit-Android/${com.aipos.madogit.BuildConfig.VERSION_NAME}")
 
-            // Attach Bearer token if available
-            val token = tokenManager.getAccessToken()
+            val token = tokenProvider()
             if (!token.isNullOrBlank()) {
                 requestBuilder.header("Authorization", "Bearer $token")
             }
@@ -66,53 +93,33 @@ object ApiClient {
             chain.proceed(requestBuilder.build())
         }
 
-        val rateLimitInterceptor = Interceptor { chain ->
-            val response = chain.proceed(chain.request())
-            val limitStr = response.header("x-ratelimit-limit")
-            val remainingStr = response.header("x-ratelimit-remaining")
-            if (limitStr != null && remainingStr != null) {
-                try {
-                    val limit = limitStr.toInt()
-                    val remaining = remainingStr.toInt()
-                    onRateLimitUpdated?.invoke(remaining, limit)
-                } catch (_: Exception) {
-                    // ignore
+        val builder = baseHttpClient.newBuilder()
+            .addInterceptor(authInterceptor)
+
+        if (onRateLimitUpdated != null) {
+            val rateLimitInterceptor = Interceptor { chain ->
+                val response = chain.proceed(chain.request())
+                val limitStr = response.header("x-ratelimit-limit")
+                val remainingStr = response.header("x-ratelimit-remaining")
+                val resetStr = response.header("x-ratelimit-reset")
+                if (limitStr != null && remainingStr != null) {
+                    try {
+                        val limit = limitStr.toInt()
+                        val remaining = remainingStr.toInt()
+                        val reset = resetStr?.toLongOrNull() ?: 0L
+                        onRateLimitUpdated(remaining, limit, reset)
+                    } catch (_: Exception) {
+                        // ignore
+                    }
                 }
+                response
             }
-            response
+            builder.addInterceptor(rateLimitInterceptor)
         }
 
-        val builder = baseHttpClient.newBuilder()
-            .addInterceptor(authInterceptor)
-            .addInterceptor(rateLimitInterceptor)
-        httpCache?.let { builder.cache(it) }
-        val okHttpClient = builder.build()
-
-        return Retrofit.Builder()
-            .baseUrl(GITHUB_BASE_URL)
-            .client(okHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(sharedMoshi))
-            .build()
-            .create(GitHubApiService::class.java)
-    }
-
-    fun createRetrofitWithToken(token: String): GitHubApiService {
-        val authInterceptor = Interceptor { chain ->
-            val originalRequest = chain.request()
-            val requestBuilder = originalRequest.newBuilder()
-                .header("Accept", "application/vnd.github.v3+json")
-                .header("User-Agent", "GitHub-Assistant-Notifier-Android")
-
-            if (token.isNotBlank()) {
-                requestBuilder.header("Authorization", "Bearer ${token.trim()}")
-            }
-
-            chain.proceed(requestBuilder.build())
+        if (useCache) {
+            httpCache?.let { builder.cache(it) }
         }
-
-        val builder = baseHttpClient.newBuilder()
-            .addInterceptor(authInterceptor)
-        httpCache?.let { builder.cache(it) }
         val okHttpClient = builder.build()
 
         return Retrofit.Builder()

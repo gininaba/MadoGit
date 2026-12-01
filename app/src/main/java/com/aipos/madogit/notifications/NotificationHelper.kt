@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -15,6 +16,9 @@ import androidx.core.net.toUri
 import com.aipos.madogit.MainActivity
 import com.aipos.madogit.R
 import com.aipos.madogit.data.database.entities.GitHubNotificationEntity
+import com.aipos.madogit.data.database.entities.WORKFLOW_FAILED_STATES
+import com.aipos.madogit.data.database.entities.effectiveTargetUrl
+import com.aipos.madogit.data.database.entities.isFailedWorkflow
 import com.aipos.madogit.data.repository.NotificationPreferences
 
 object NotificationHelper {
@@ -109,10 +113,16 @@ object NotificationHelper {
             }
             "WORKFLOW" -> {
                 if (!prefs.actionMaster) return false
-                when (item.actionState?.uppercase()) {
-                    "FAILURE", "FAILED" -> prefs.actionFailed
-                    "SUCCESS" -> prefs.actionSucceeded
-                    "CANCELLED" -> prefs.actionCancelled
+                val action = item.actionState?.uppercase()
+                when {
+                    action in WORKFLOW_FAILED_STATES -> prefs.actionFailed
+                    action == "SUCCESS" -> prefs.actionSucceeded
+                    action == "CANCELLED" -> prefs.actionCancelled
+                    item.isFailedWorkflow() -> prefs.actionFailed
+                    item.title.contains("succeeded", ignoreCase = true) ||
+                        item.title.contains("passed", ignoreCase = true) -> prefs.actionSucceeded
+                    item.title.contains("cancelled", ignoreCase = true) ||
+                        item.title.contains("canceled", ignoreCase = true) -> prefs.actionCancelled
                     else -> prefs.actionFailed
                 }
             }
@@ -160,21 +170,20 @@ object NotificationHelper {
         }
 
         // Tap intent: opens the target GitHub URL in browser or app
-        val targetUrl = if (notification.targetUrl.isNotBlank()) notification.targetUrl
-                        else "https://github.com/${notification.repoFullName}"
-        val parsedUri = targetUrl.toUri()
+        val parsedUri = notification.effectiveTargetUrl.toUri()
         val safeUri = if (parsedUri.scheme?.lowercase() in listOf("https", "http")) {
             parsedUri
         } else {
             "https://github.com/${notification.repoFullName}".toUri()
         }
 
+        val notificationId = notificationIntId(notification.id)
         val viewIntent = Intent(Intent.ACTION_VIEW, safeUri).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentPendingIntent = PendingIntent.getActivity(
             context,
-            notification.id.hashCode(),
+            notificationId,
             viewIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -213,6 +222,7 @@ object NotificationHelper {
                 appPendingIntent
             )
             .setGroup(if (prefs.groupingEnabled) GROUP_GITHUB_NOTIFICATIONS else null)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setPriority(
                 if (notification.category == "WORKFLOW" || notification.category == "PR" || notification.category == "ISSUE")
                     NotificationCompat.PRIORITY_HIGH
@@ -226,18 +236,18 @@ object NotificationHelper {
             builder.setVibrate(longArrayOf(0))
         }
 
-        val notificationId = notification.id.hashCode()
         try {
             val manager = NotificationManagerCompat.from(context)
             manager.notify(notificationId, builder.build())
 
-            // If grouping enabled, post group summary notification
+            // If grouping enabled, post silent group summary notification so children don't double-alert
             if (prefs.groupingEnabled) {
                 val summaryNotification = NotificationCompat.Builder(context, channelId)
                     .setSmallIcon(R.drawable.ic_notification)
                     .setStyle(NotificationCompat.InboxStyle().setSummaryText("GitHub Alerts"))
                     .setGroup(GROUP_GITHUB_NOTIFICATIONS)
                     .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                     .setAutoCancel(true)
                     .build()
                 manager.notify(GROUP_SUMMARY_NOTIFICATION_ID, summaryNotification)
@@ -247,21 +257,76 @@ object NotificationHelper {
         }
     }
 
+    private fun notificationIntId(id: String): Int {
+        val raw = id.hashCode()
+        return if (raw == GROUP_SUMMARY_NOTIFICATION_ID) raw + 1 else raw
+    }
+
     fun cancelNotification(context: Context, notificationId: String) {
         val manager = NotificationManagerCompat.from(context)
-        manager.cancel(notificationId.hashCode())
+        manager.cancel(notificationIntId(notificationId))
         // Drop the group summary once no grouped child remains, otherwise an empty summary lingers.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val hasGroupedChildren = systemManager.activeNotifications.any {
-                it.id != GROUP_SUMMARY_NOTIFICATION_ID && it.notification.group == GROUP_GITHUB_NOTIFICATIONS
-            }
+        try {
+            val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val active = systemManager?.activeNotifications
+            val hasGroupedChildren = active?.any {
+                it.id != GROUP_SUMMARY_NOTIFICATION_ID && it.notification?.group == GROUP_GITHUB_NOTIFICATIONS
+            } ?: false
             if (!hasGroupedChildren) manager.cancel(GROUP_SUMMARY_NOTIFICATION_ID)
+        } catch (_: Exception) {
+            // Defensive against OEM status bar inspection errors
         }
     }
 
     fun cancelAll(context: Context) {
         NotificationManagerCompat.from(context).cancelAll()
+    }
+
+    /**
+     * Opens Android System Notification Channel Settings directly for custom sound, vibration,
+     * lock screen visibility, and pop-up banners per category.
+     */
+    fun openChannelSettings(context: Context, channelId: String) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+                return
+            }
+        } catch (_: Exception) {
+            // fallback
+        }
+        openAppNotificationSettings(context)
+    }
+
+    /**
+     * Opens Android App Notification Settings for global app alerts control.
+     */
+    fun openAppNotificationSettings(context: Context) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+                return
+            }
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = "package:${context.packageName}".toUri()
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            val intent = Intent(Settings.ACTION_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            context.startActivity(intent)
+        }
     }
 }
 

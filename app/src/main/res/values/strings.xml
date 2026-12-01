@@ -1,13 +1,10 @@
 <resources>
     <string name="app_name">MadoGit</string>
-    <string name="app_full_name">MadoGit</string>
-    <string name="app_tagline">A minimal window into your GitHub activity</string>
-    <string name="app_meaning">(Mado = window) — A minimal window into your GitHub activity</string>
 
     <!-- Navigation Titles -->
-    <string name="nav_dashboard">Dashboard</string>
-    <string name="nav_notifications">Inbox</string>
-    <string name="nav_repositories">Repos</string>
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_notifications">Notifications</string>
+    <string name="nav_repositories">Repositories</string>
     <string name="nav_assistant">Assistant</string>
     <string name="nav_settings">Settings</string>
 
@@ -18,10 +15,15 @@
     <string name="action_refresh">Refresh</string>
     <string name="action_disconnect">Disconnect</string>
     <string name="action_connect">Connect to GitHub</string>
+    <string name="action_clear_cache">Clear Cache</string>
 
     <!-- Dialogs -->
     <string name="dialog_clear_all_title">Clear All Notifications?</string>
     <string name="dialog_clear_all_message">This will permanently remove all cached notifications stored on this device. You can sync new events anytime.</string>
+    <string name="dialog_disconnect_title">Disconnect GitHub Account?</string>
+    <string name="dialog_disconnect_message">This will sign you out, stop background sync, and erase all locally cached notifications and repositories from this device.</string>
+    <string name="dialog_clear_cache_title">Clear Local Cache &amp; Event History?</string>
+    <string name="dialog_clear_cache_message">This will remove cached notifications, processed event history, and sync logs. Your next sync will re-import current activity silently.</string>
 
     <!-- Screen Headers -->
     <string name="header_inbox">Notification Inbox</string>
@@ -36,4 +38,14 @@
     <string name="settings_section_sync">Background Monitoring</string>
     <string name="settings_section_diagnostics">Diagnostics &amp; API Quota</string>
     <string name="settings_section_about">About</string>
+
+    <!-- App Widget -->
+    <string name="widget_name">MadoGit Glance</string>
+    <string name="widget_description">Shows unread GitHub notifications, review requests, and CI status at a glance.</string>
+    <string name="widget_unread_label">Unread</string>
+    <string name="widget_reviews_label">Reviews</string>
+    <string name="widget_ci_label">CI Fails</string>
+    <string name="widget_syncing">Syncing…</string>
+    <string name="widget_tap_to_open">Tap to open MadoGit</string>
+    <string name="widget_count_zero">0</string>
 </resources>

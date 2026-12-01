@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Upsert
 import com.aipos.madogit.data.database.entities.GitHubNotificationEntity
 import com.aipos.madogit.data.database.entities.MonitoredRepoEntity
 import com.aipos.madogit.data.database.entities.ProcessedEventEntity
@@ -39,6 +40,9 @@ interface RepoDao {
 
     @Update
     suspend fun updateRepos(repos: List<MonitoredRepoEntity>)
+
+    @Upsert
+    suspend fun upsertRepos(repos: List<MonitoredRepoEntity>)
 
     @Query("UPDATE monitored_repos SET isMonitored = :isMonitored WHERE id = :repoId")
     suspend fun setMonitored(repoId: Long, isMonitored: Boolean)
@@ -109,14 +113,23 @@ interface ProcessedEventDao {
     @Query("SELECT COUNT(*) > 0 FROM processed_events WHERE eventId = :eventId")
     suspend fun isEventProcessed(eventId: String): Boolean
 
+    @Query("SELECT * FROM processed_events WHERE eventId = :eventId LIMIT 1")
+    suspend fun getProcessedEvent(eventId: String): ProcessedEventEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertProcessedEvent(event: ProcessedEventEntity)
+
+    @Upsert
+    suspend fun upsertProcessedEvent(event: ProcessedEventEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertProcessedEvents(events: List<ProcessedEventEntity>)
 
     @Query("SELECT COUNT(*) FROM processed_events")
     suspend fun getProcessedCount(): Int
+
+    @Query("DELETE FROM processed_events WHERE eventId NOT IN (SELECT eventId FROM processed_events ORDER BY processedAt DESC LIMIT :keep)")
+    suspend fun pruneProcessedEvents(keep: Int = 2000)
 
     @Query("DELETE FROM processed_events")
     suspend fun clearProcessedEvents()

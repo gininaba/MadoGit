@@ -400,4 +400,172 @@ class SyncEngineTest {
 
         assertEquals(1, repository.getAssistantSummary().failedWorkflows)
     }
+
+    // ---------- state transitions & repo activity events ----------
+
+    @Test
+    fun `open pull request gaining review request resurfaces and notifies`() = runBlocking {
+        seedPriorSync()
+        db.repoDao().insertIgnore(listOf(repoEntity(1, monitored = true, lastSynced = 1L)))
+        api.repos = listOf(FakeGitHubApiService.repo(1))
+        api.pullRequests = mapOf("octo/repo1" to listOf(FakeGitHubApiService.pr(50)))
+        repository.syncAll()
+        repository.markNotificationAsRead("gh_pr_50")
+
+        // Reviewer added to already-open PR
+        api.pullRequests = mapOf(
+            "octo/repo1" to listOf(
+                FakeGitHubApiService.pr(50, requestedReviewers = listOf(FakeGitHubApiService.owner("me")))
+            )
+        )
+        repository.syncAll()
+
+        val stored = db.notificationDao().getNotificationById("gh_pr_50")!!
+        assertEquals("REVIEW_REQUESTED", stored.actionState)
+        assertFalse(stored.isRead)
+        assertEquals(1, repository.getAssistantSummary().pendingReviewRequests)
+        assertEquals(listOf("gh_pr_50", "gh_pr_50"), dispatcher.posted.map { it.id })
+
+        // Reviewer removed after completing review -> cleared from Assistant without re-notifying
+        api.pullRequests = mapOf("octo/repo1" to listOf(FakeGitHubApiService.pr(50)))
+        repository.syncAll()
+
+        assertEquals("OPEN", db.notificationDao().getNotificationById("gh_pr_50")!!.actionState)
+        assertEquals(0, repository.getAssistantSummary().pendingReviewRequests)
+        assertEquals(2, dispatcher.posted.size)
+    }
+
+    @Test
+    fun `open issue assigned to user resurfaces and closed issue clears from assistant`() = runBlocking {
+        seedPriorSync()
+        db.repoDao().insertIgnore(listOf(repoEntity(1, monitored = true, lastSynced = 1L)))
+        api.repos = listOf(FakeGitHubApiService.repo(1))
+        api.issues = mapOf("octo/repo1" to listOf(FakeGitHubApiService.issue(60)))
+        repository.syncAll()
+        repository.markNotificationAsRead("gh_issue_60")
+
+        // Issue assigned to authenticated user
+        api.issues = mapOf(
+            "octo/repo1" to listOf(
+                FakeGitHubApiService.issue(60, assignees = listOf(FakeGitHubApiService.owner("me")))
+            )
+        )
+        repository.syncAll()
+
+        val assigned = db.notificationDao().getNotificationById("gh_issue_60")!!
+        assertEquals("ASSIGNED", assigned.actionState)
+        assertFalse(assigned.isRead)
+        assertEquals(1, repository.getAssistantSummary().assignedIssues)
+
+        // Issue closed on GitHub -> cleared from Assistant
+        api.issues = mapOf("octo/repo1" to listOf(FakeGitHubApiService.issue(60, state = "closed")))
+        repository.syncAll()
+
+        val closed = db.notificationDao().getNotificationById("gh_issue_60")!!
+        assertEquals("CLOSED", closed.actionState)
+        assertTrue(closed.isRead)
+        assertEquals(0, repository.getAssistantSummary().assignedIssues)
+    }
+
+    @Test
+    fun `failed workflow run that succeeds on rerun clears stale failure from assistant`() = runBlocking {
+        seedPriorSync()
+        db.repoDao().insertIgnore(listOf(repoEntity(1, monitored = true, lastSynced = 1L)))
+        api.repos = listOf(FakeGitHubApiService.repo(1))
+        api.workflowRuns = mapOf("octo/repo1" to listOf(FakeGitHubApiService.run(77, "failure")))
+        repository.syncAll()
+
+        assertEquals(1, repository.getAssistantSummary().failedWorkflows)
+
+        // Re-run passes (even though prefs.actionSucceeded defaults to false)
+        api.workflowRuns = mapOf("octo/repo1" to listOf(FakeGitHubApiService.run(77, "success")))
+        repository.syncAll()
+
+        val updated = db.notificationDao().getNotificationById("gh_run_77")!!
+        assertEquals("SUCCESS", updated.actionState)
+        assertTrue(updated.isRead)
+        assertEquals(0, repository.getAssistantSummary().failedWorkflows)
+        assertTrue(dispatcher.cancelled.contains("gh_run_77"))
+    }
+
+    @Test
+    fun `dismissed thread stays deleted until newer unread activity arrives`() = runBlocking {
+        seedPriorSync()
+        api.notifications = listOf(
+            FakeGitHubApiService.thread(
+                id = "88",
+                type = "Issue",
+                subjectUrl = "https://api.github.com/repos/octo/repo1/issues/88",
+                updatedAt = "2026-10-01T10:00:00Z"
+            )
+        )
+        repository.syncAll()
+        repository.deleteNotification("gh_thread_88")
+
+        // Same timestamp stays suppressed
+        repository.syncAll()
+        assertNull(db.notificationDao().getNotificationById("gh_thread_88"))
+
+        // Genuinely newer unread activity resurfaces the thread
+        val futureIso = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + 60_000L).toString()
+        api.notifications = listOf(
+            FakeGitHubApiService.thread(
+                id = "88",
+                type = "Issue",
+                subjectUrl = "https://api.github.com/repos/octo/repo1/issues/88",
+                title = "Thread 88 (new comment)",
+                updatedAt = futureIso
+            )
+        )
+        repository.syncAll()
+
+        val resurfaced = db.notificationDao().getNotificationById("gh_thread_88")
+        assertNotNull(resurfaced)
+        assertEquals("Thread 88 (new comment)", resurfaced!!.title)
+        assertFalse(resurfaced.isRead)
+    }
+
+    @Test
+    fun `repo events deliver commits PR approvals changes requested and issue comments while skipping self`() = runBlocking {
+        seedPriorSync()
+        db.repoDao().insertIgnore(listOf(repoEntity(1, monitored = true, lastSynced = 1L)))
+        api.repos = listOf(FakeGitHubApiService.repo(1))
+        api.repoEvents = mapOf(
+            "octo/repo1" to listOf(
+                FakeGitHubApiService.pushEvent("e1", actorLogin = "teammate"),
+                FakeGitHubApiService.pushEvent("e_self", actorLogin = "me"),
+                FakeGitHubApiService.prReviewEvent("e2", state = "approved"),
+                FakeGitHubApiService.prReviewEvent("e3", state = "changes_requested"),
+                FakeGitHubApiService.issueCommentEvent("e4")
+            )
+        )
+
+        repository.syncAll()
+
+        assertNotNull(db.notificationDao().getNotificationById("gh_evt_e1"))
+        assertNull(db.notificationDao().getNotificationById("gh_evt_e_self"))
+        assertEquals("APPROVED", db.notificationDao().getNotificationById("gh_evt_e2")!!.eventType)
+        assertEquals("CHANGES_REQUESTED", db.notificationDao().getNotificationById("gh_evt_e3")!!.eventType)
+        assertEquals("COMMENT", db.notificationDao().getNotificationById("gh_evt_e4")!!.eventType)
+        assertEquals(4, dispatcher.posted.size)
+    }
+
+    @Test
+    fun `workflow run and check suite thread urls map to github actions pages`() = runBlocking {
+        api.notifications = listOf(
+            FakeGitHubApiService.thread("w1", "WorkflowRun", "https://api.github.com/repos/octo/repo1/actions/runs/901"),
+            FakeGitHubApiService.thread("w2", "CheckSuite", subjectUrl = null)
+        )
+
+        repository.syncAll()
+
+        assertEquals(
+            "https://github.com/octo/repo1/actions/runs/901",
+            db.notificationDao().getNotificationById("gh_thread_w1")!!.targetUrl
+        )
+        assertEquals(
+            "https://github.com/octo/repo1/actions",
+            db.notificationDao().getNotificationById("gh_thread_w2")!!.targetUrl
+        )
+    }
 }
